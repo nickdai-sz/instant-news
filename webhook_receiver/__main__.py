@@ -212,8 +212,10 @@ class InboxHandler(BaseHTTPRequestHandler):
     def _get_channels(self) -> None:
         try:
             from trendradar.channels import public_channels
+            from .collection import read_channel_defaults
 
-            result = public_channels(self.server.channels, kinds=SITE_CHANNEL_KINDS)
+            _, default_lookback_days = read_channel_defaults(self.server.config)
+            result = public_channels(self.server.channels, kinds=SITE_CHANNEL_KINDS, default_lookback_days=default_lookback_days)
         except (ImportError, OSError, ValueError):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法读取渠道清单，请检查项目环境和渠道配置"})
             return
@@ -353,31 +355,27 @@ class InboxHandler(BaseHTTPRequestHandler):
             if payload is None:
                 return
             if operation == "edit":
-                operation = next((field for field in ("frequency", "max_visits") if field in payload), "toggle")
+                if payload.keys() == {"frequency", "lookback_days"}:
+                    operation = "timing"
+                else:
+                    operation = next((field for field in ("frequency", "max_visits", "lookback_days") if field in payload), "toggle")
 
         try:
             from trendradar.channels import CatalogError, ChannelConflict, change_channel
-            from trendradar.core.loader import load_collection_max_visits
-            from trendradar.core.visit_budget import DEFAULT_MAX_VISITS
-            from yaml import YAMLError, safe_load
+            from yaml import YAMLError
+            from .collection import add_search_topic, read_channel_defaults
         except ImportError:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法加载渠道配置，请检查项目环境"})
             return
         try:
             if operation == "add" and payload.get("kind") == "search":
-                from .collection import add_search_topic
-
                 item = add_search_topic(self.server.config, payload)
             else:
-                default_max_visits = DEFAULT_MAX_VISITS
-                if operation == "add" and self.server.config.is_file():
-                    defaults = safe_load(self.server.config.read_bytes())
-                    if not isinstance(defaults, dict):
-                        raise ValueError("主配置须为 YAML 对象")
-                    default_max_visits = load_collection_max_visits(defaults)
+                default_max_visits, default_lookback_days = read_channel_defaults(self.server.config)
                 item = change_channel(
                     self.server.channels, operation, channel_id, payload, allowed_kinds=SITE_CHANNEL_KINDS,
                     default_max_visits=default_max_visits,
+                    default_lookback_days=default_lookback_days,
                 )
         except ChannelConflict as error:
             self._json(HTTPStatus.CONFLICT, {"error": str(error)})
@@ -428,7 +426,7 @@ class InboxHandler(BaseHTTPRequestHandler):
                 from trendradar.utils.article import article_payload, format_article_text
 
                 required = ("title", "url", "source", "method")
-                optional = ("author", "summary", "content")
+                optional = ("author", "summary", "content", "published_at")
                 if any(not isinstance(payload.get(key), str) for key in required) or any(
                     not isinstance(payload.get(key, ""), str) for key in optional
                 ):

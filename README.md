@@ -1366,23 +1366,23 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 推送记录在每篇资讯旁展示 RSS、网页爬取、联网搜索或热榜徽标，折叠时可看到该批包含的获取方式。收件时会结合报告区块和渠道配置保存徽标，历史记录在首次升级时补标。
 
-本机使用 `notification.channels.generic_webhook.format: articles` 逐篇发送 JSON。`type` 为 `article`，字段包含 `title`、`url`、`source` 和 `method`，来源提供时附上 `author`、`summary` 和 `content`。收件箱把全文折叠展示。`method` 支持 `rss`、`website`、`search` 和 `hotlist`。已收录的文章返回 HTTP 200，新文章返回 HTTP 201。使用 `format: report` 可继续发送通用 Webhook 报告及自定义模板。
+本机使用 `notification.channels.generic_webhook.format: articles` 逐篇发送 JSON。`type` 为 `article`，字段包含 `title`、`url`、`source` 和 `method`，来源提供时附上 `published_at`、`author`、`summary` 和 `content`。收件箱显示原始发布时间并折叠展示全文。`method` 支持 `rss`、`website`、`search` 和 `hotlist`。已收录的文章返回 HTTP 200，新文章返回 HTTP 201。使用 `format: report` 可继续发送通用 Webhook 报告及自定义模板。
 
 收件箱支持 `--port` 和 `--db`。更改端口时，请同时更新 `GENERIC_WEBHOOK_URL`。
 
-本地能源部署使用 macOS `launchd`，每天 23:45（macOS 本地时区设为上海）运行一次。临近午夜执行可覆盖当天大部分发布时间，任务启动后所属的自然日固定。每轮重新读取渠道和关键词文件，`report.mode: incremental` 对新增且通过收录判断的资讯推送 Webhook。每天采集一次会遗漏当次采集后才发布或进入订阅的文章。
+本地能源部署使用 macOS `launchd`，每天 23:45（macOS 本地时区设为上海）触发采集。每轮重新读取渠道配置，按各渠道的采集频率确定本次运行的任务，再按发布时间收录文章。
 
 ##### 能源资讯渠道
 
 本机的 [渠道清单](http://127.0.0.1:8765/channels) 管理 RSS、Agent Browser 和联网搜索。筛选后的列表每页显示 20 个渠道。RSS 和网站来源保存在 [`config/channels.json`](config/channels.json)。联网搜索主题保存在 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有来源时请保留 `id`。
 
-「新增渠道」按接入方式显示配置字段。RSS 填订阅地址，Agent Browser 填发布列表地址，可选填文章路径规则；联网搜索按行填写搜索词。RSS 和网站来源默认启用，可在清单中停用。
+「新增渠道」按接入方式显示配置字段。RSS 填订阅地址。Agent Browser 填发布列表地址，可以指定文章路径。联网搜索按行填写搜索词。三种渠道都可以设置采集频率和文章时效。RSS 和网站来源默认启用，可在清单中停用。
 
 渠道清单的 Select 和 Combobox 使用 shadcn/ui。修改组件后，在 `webhook_receiver/controls` 运行 `npm ci && npm run build` 更新静态资源。本地收件箱直接加载构建产物。
 
 右上角「立即采集全部」运行已启用的所有任务。点击渠道所在行「操作」栏的「立即采集」，只运行该渠道。单渠道采集期间还可点击其他渠道，后续任务会依次执行，按钮会显示「采集中」或「排队中」。手动采集复用正常的时效和收录规则，结果发到本机推送记录。运行日志位于收件箱数据库目录下的 `manual-collection.log`。
 
-Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接，未标明时区的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则，用 `listing_title_pattern` 筛选混合栏目链接，或在跨时区、日期格式有歧义时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
+Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接。未标明时区的时间戳默认使用全局 `app.timezone`，可通过 `article_timezone` 指定源站时区。需要限定文章路径或指定日期格式时，可以填写 `article_path`、`article_date_format`。如设置 `max_items`，它限制通过时效筛选后保留的条数。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
 
 Agent Browser 从可访问详情页的文章正文区域或 `articleBody` 提取文本。RSS/Atom 使用订阅源提供的内容字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎实际返回的字段。
 
@@ -1398,7 +1398,7 @@ python -m trendradar --collect-website 'https://example.org/news/' --days 3 > ar
 
 JSON 包含标题、原文发布时间、链接、正文，以及识别到的作者和附件链接。`complete` 表示已读完识别到的分页和文书，且没有遇到采集错误。遇到模型判断、翻页、详情或必需字段读取失败时，命令保留已取得的文章，在 `errors` 中记录原因并以非零状态退出。每个发布栏目用自己的列表地址执行。
 
-在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认或单个任务。也可以点击网站或搜索主题所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
+在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集设置」，可同时调整频率和时效。设置范围可选全局默认或单个渠道。也可点击渠道所在行的频率或「最近 N 天」打开同一弹窗。默认频率保存在 `config/config.yaml` 的 `collection.default_frequency`，RSS 和网站的覆盖值保存在 `config/channels.json` 的 `frequency`，搜索主题的覆盖值保存在对应任务的 `@frequency:6h`。
 
 `daily` 表示按 `app.timezone` 每个自然日成功执行一次。可用值还包括 `always`（每次触发执行）及 `30m`、`6h`、`2d` 这样的时间间隔。间隔从上一次成功批次的开始时间算起。任务在下次采集程序启动且时间线允许时执行。本地数据目录的 `collection/` 保存运行记录，使用临时运行环境时须保留此目录才能跨次限频。
 
@@ -1406,7 +1406,7 @@ JSON 包含标题、原文发布时间、链接、正文，以及识别到的作
 
 每次手动或定时采集从零计数。Agent Browser 按打开列表、翻页和打开详情的操作计数，RSS 和联网搜索按程序向订阅源或搜索服务实际发起的 HTTP 请求计数。相关重试计入同一次上限。达到上限后结束当前渠道，保存已经取得的结果，并继续执行其他渠道。渠道清单显示最近一次的访问次数和上限，采集日志记录每次运行的统计。网站临时导出可通过 `--max-visits` 指定上限，JSON 的 `visit_stats` 记录本次用量。
 
-`rss.daily_admission` 启用后，采集器按上海时区的自然日筛选原站发布时间。仅提供日期的来源采用原站标示的日期，保留其日期精度。程序跳过旧文、未来时间和缺少原站发布日期的内容，再用 `config/frequency_words.txt` 初筛标题和摘要。DeepSeek 根据标题和摘要判定收录、排除或待复核，只有收录条目进入现有的 SQLite 和 Webhook 流程。模型判定和原因可在采集工作目录的 `output/article_admission.db` 查阅，模型调用失败或结果缺失的条目可在当天手动重跑时重新判断。
+文章时效以正整数天数设置，全局默认 1 天，保存在 `collection.default_lookback_days`。在单个渠道的采集设置中，留空时继承全局时效。采集开始时固定时间窗口，起点为开始时刻往前推 N×24 小时。只有原始发布时间落在窗口内的文章才收录，起点和开始时刻都包含在窗口内。来源只给日期时，按来源时区该日零时计算并保留日期精度。RSS 和网站的覆盖值保存为 `lookback_days`，联网搜索主题的覆盖值保存为 `@lookback_days:1`。
 
 DeepSeek 凭证可通过 `AI_API_KEY` 或 `ai.api_key_file` 配置。凭证文件使用 `0600` 权限，并保存在 Git 忽略的本地目录中。
 

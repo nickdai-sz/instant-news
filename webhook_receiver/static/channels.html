@@ -78,7 +78,7 @@
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
           </svg>
-          <span>采集频率</span>
+          <span>采集设置</span>
         </button>
         <button type="button" class="ui-btn" id="add-channel">
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -189,7 +189,7 @@
               <th scope="col">来源</th>
               <th scope="col">分类</th>
               <th scope="col">接入方式</th>
-              <th scope="col">采集频率</th>
+              <th scope="col">频率与时效</th>
               <th scope="col">访问次数</th>
               <th scope="col">状态</th>
               <th scope="col" class="col-center">启用</th>
@@ -281,6 +281,12 @@
           <div id="channel-frequency-control"></div>
           <p class="ui-field-hint" id="channel-frequency-hint">留空继承默认频率，也可填写 30m、6h 或 2d。</p>
         </div>
+        <div class="ui-field">
+          <label class="ui-label" for="channel-lookback-days">文章时效（天）</label>
+          <input class="ui-input" id="channel-lookback-days" name="lookback_days" type="number" min="1" step="1"
+                 value="1" aria-describedby="channel-lookback-hint" required>
+          <p class="ui-field-hint" id="channel-lookback-hint">默认继承全局时效，修改天数可单独设置。1 天等于 24 小时。</p>
+        </div>
 
         <div class="ui-alert" id="channel-form-error" data-variant="destructive" role="alert" hidden>
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -301,8 +307,8 @@
     <form class="ui-dialog-form" id="frequency-form">
       <div class="ui-dialog-header">
         <div class="ui-dialog-title-group">
-          <h2 class="ui-dialog-title" id="frequency-dialog-title">采集频率</h2>
-          <p class="ui-dialog-description">设置 Agent Browser 与联网搜索的默认频率，或选择任务单独设置。</p>
+          <h2 class="ui-dialog-title" id="frequency-dialog-title">采集设置</h2>
+          <p class="ui-dialog-description">设置全局默认值，或选择渠道单独设置。</p>
         </div>
       </div>
       <div class="ui-dialog-body">
@@ -312,7 +318,7 @@
           <p class="ui-field-hint" id="frequency-search-status" role="status"></p>
         </div>
         <div class="ui-field">
-          <label class="ui-label" for="frequency-value">频率</label>
+          <label class="ui-label" for="frequency-value">采集频率</label>
           <div id="frequency-value-control"></div>
           <p class="ui-field-hint" id="frequency-hint">任务到期后，在采集程序下一次触发时执行。</p>
         </div>
@@ -321,11 +327,17 @@
           <input class="ui-input" id="frequency-custom" name="custom" placeholder="例如 30m、8h、3d"
                  autocomplete="off" pattern="[1-9][0-9]{0,5}[mhd]">
         </div>
+        <div class="ui-field">
+          <label class="ui-label" for="frequency-lookback-days">文章时效（天）</label>
+          <input class="ui-input" id="frequency-lookback-days" name="lookback_days" type="number" min="1" step="1"
+                 aria-describedby="frequency-lookback-hint">
+          <p class="ui-field-hint" id="frequency-lookback-hint"></p>
+        </div>
         <div class="ui-alert" id="frequency-error" data-variant="destructive" role="alert" hidden></div>
       </div>
       <div class="ui-dialog-footer">
         <button type="button" class="ui-btn" data-variant="outline" id="close-frequency-dialog">关闭</button>
-        <button type="submit" class="ui-btn" id="save-frequency">保存频率</button>
+        <button type="submit" class="ui-btn" id="save-frequency">保存设置</button>
       </div>
     </form>
   </dialog>

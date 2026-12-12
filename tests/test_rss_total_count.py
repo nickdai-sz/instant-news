@@ -115,7 +115,7 @@ class RssTotalCountTests(unittest.TestCase):
                 self.assertIsNone(rss_stats)
                 self.assertEqual(analyzer._rss_total_count, 0)
 
-    def test_total_count_excludes_items_removed_by_freshness_filter(self):
+    def test_total_count_uses_the_results_from_the_channel_window(self):
         self.items[0].published_at = "2026-10-20T08:00:00+08:00"
         now = datetime(2026, 10, 29, 4, tzinfo=timezone.utc)
         with patch("trendradar.utils.time.get_configured_time", return_value=now):
@@ -125,8 +125,8 @@ class RssTotalCountTests(unittest.TestCase):
                     analyzer.ctx.rss_config["FRESHNESS_FILTER"]["ENABLED"] = True
                     _, _, raw_items, _ = analyzer._process_rss_data_by_mode(self.rss_data)
 
-                    self.assertEqual(len(raw_items), expected - 1)
-                    self.assertEqual(analyzer._rss_total_count, expected - 1)
+                    self.assertEqual(len(raw_items), expected)
+                    self.assertEqual(analyzer._rss_total_count, expected)
 
 
 if __name__ == "__main__":

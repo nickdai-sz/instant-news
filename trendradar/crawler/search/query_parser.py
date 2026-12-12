@@ -23,6 +23,7 @@ from typing import List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from trendradar.core.collection_schedule import validate_frequency
+from trendradar.core.publication_window import validate_lookback_days
 from trendradar.core.visit_budget import validate_max_visits
 from trendradar.crawler.search.base import SearchTopicConfig
 
@@ -183,6 +184,7 @@ def _parse_search_blocks(blocks):
         provider: Optional[str] = None
         frequency: Optional[str] = None
         max_visits: Optional[int] = None
+        lookback_days: Optional[int] = None
 
         for line in lines:
             if line.lower().startswith("@frequency:"):
@@ -191,6 +193,10 @@ def _parse_search_blocks(blocks):
             if line.lower().startswith("@max_visits:"):
                 amount = line.partition(":")[2].strip()
                 max_visits = validate_max_visits(int(amount) if amount.isdecimal() else amount, "联网搜索主题访问上限")
+                continue
+            if line.lower().startswith("@lookback_days:"):
+                amount = line.partition(":")[2].strip()
+                lookback_days = validate_lookback_days(int(amount) if amount.isdecimal() else amount)
                 continue
 
             provider_match = _PROVIDER_DIRECTIVE_RE.match(line)
@@ -242,6 +248,7 @@ def _parse_search_blocks(blocks):
                 provider=provider,
                 frequency=frequency,
                 max_visits=max_visits,
+                lookback_days=lookback_days,
             )
         )
 
@@ -259,6 +266,12 @@ def update_search_topic_max_visits(content: str, topic_id: str, max_visits: Opti
     if max_visits is not None:
         validate_max_visits(max_visits)
     return _update_search_directive(content, topic_id, "max_visits", max_visits)
+
+
+def update_search_topic_lookback_days(content: str, topic_id: str, days: Optional[int]) -> str:
+    if days is not None:
+        validate_lookback_days(days)
+    return _update_search_directive(content, topic_id, "lookback_days", days)
 
 
 def _update_search_directive(content: str, topic_id: str, field: str, value: str | int | None) -> str:
@@ -331,6 +344,7 @@ def remove_search_topic(content: str, topic_id: str) -> str:
 
 def append_search_topic(
     content: str, name: str, queries: list[str], frequency: Optional[str], max_visits: Optional[int] = None,
+    *, lookback_days: Optional[int] = None,
 ) -> tuple[str, SearchTopicConfig]:
     """Append a topic while preserving existing formatting and search rules."""
     if not name or name.upper() in _SECTION_HEADERS or any(char in name for char in "[]\r\n"):
@@ -356,6 +370,8 @@ def append_search_topic(
         lines.append(f"@frequency:{frequency}")
     if max_visits is not None:
         lines.append(f"@max_visits:{max_visits}")
+    if lookback_days is not None:
+        lines.append(f"@lookback_days:{validate_lookback_days(lookback_days)}")
     block = newline.join(lines) + newline
     updated = prefix + block
     parsed, new_words, new_sites = parse_search_queries_content(updated)
@@ -366,6 +382,7 @@ def append_search_topic(
         len(parsed) != len(existing) + 1 or parsed[:-1] != existing or parsed[-1].name != name
         or parsed[-1].queries != list(dict.fromkeys(queries)) or parsed[-1].frequency != frequency
         or parsed[-1].max_visits != max_visits
+        or parsed[-1].lookback_days != lookback_days
         or (new_words, new_sites) != (words, sites)
     ):
         raise ValueError("搜索词包含独立的配置指令，请每行填写一条搜索语句")

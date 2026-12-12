@@ -8,7 +8,7 @@ RSS 抓取器
 import time
 import random
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import List, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -16,6 +16,7 @@ import requests
 
 from .parser import RSSParser
 from .browser import AgentBrowser, BrowserError
+from trendradar.core.publication_window import PublicationWindow
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, CountedSession, VisitBudget, validate_max_visits
 from trendradar.storage.base import RSSItem, RSSData
 from trendradar.utils.time import get_configured_time, DEFAULT_TIMEZONE
@@ -38,6 +39,7 @@ class RSSFeedConfig:
     kind: str = ""
     frequency: Optional[str] = None
     max_visits: Optional[int] = None
+    lookback_days: Optional[int] = None
 
     @property
     def uses_browser(self) -> bool:
@@ -119,7 +121,7 @@ class RSSFetcher:
 
         return session
 
-    def fetch_feed(self, feed: RSSFeedConfig) -> Tuple[List[RSSItem], Optional[str]]:
+    def fetch_feed(self, feed: RSSFeedConfig, *, now: Optional[datetime] = None) -> Tuple[List[RSSItem], Optional[str]]:
         """
         抓取单个 RSS 源
 
@@ -133,11 +135,18 @@ class RSSFetcher:
         kind = "website" if feed.uses_browser else "rss"
         budget = VisitBudget(feed.max_visits if feed.max_visits is not None else self.default_max_visits)
         try:
+            now = now or get_configured_time(self.timezone)
+            window = PublicationWindow.recent(feed.lookback_days, now) if feed.lookback_days is not None else None
             with budget.activate():
-                parsed_items = self.browser.fetch(feed) if feed.uses_browser else self._fetch_rss(feed)
+                if feed.uses_browser:
+                    parsed_items = self.browser.fetch(feed, window=window) if window else self.browser.fetch(feed)
+                else:
+                    parsed_items = self._fetch_rss(feed)
+                    if window:
+                        parsed_items = [item for item in parsed_items if window.includes(item.published_at)]
             if feed.max_items > 0:
                 parsed_items = parsed_items[:feed.max_items]
-            crawl_time = get_configured_time(self.timezone).strftime("%H:%M")
+            crawl_time = now.strftime("%H:%M")
             items = [
                 RSSItem(
                     title=parsed.title, feed_id=feed.id, feed_name=feed.name, url=parsed.url,
@@ -158,12 +167,15 @@ class RSSFetcher:
             print(f"[访问] {feed.name}: {budget.count}/{budget.limit}{status}")
 
     def _fetch_rss(self, feed):
+        parser = self.parser
+        if feed.lookback_days is not None and not parser.require_publication_date:
+            parser = RSSParser(require_publication_date=True)
         # 瞬时请求故障只额外尝试一次，不提前重试带 Retry-After 的响应。
         for attempt in range(2):
             try:
                 response = self.session.get(feed.url, timeout=self.timeout)
                 response.raise_for_status()
-                return self.parser.parse(response.text, feed.url)
+                return parser.parse(response.text, feed.url)
             except requests.RequestException as error:
                 response = error.response
                 retryable = (
@@ -199,7 +211,7 @@ class RSSFetcher:
                 if not feed.uses_browser and curr_host and curr_host == prev_host and self.request_interval > 0:
                     interval = self.request_interval / 1000
                     time.sleep(interval + random.uniform(-0.2, 0.2) * interval)
-                items, error = self.fetch_feed(feed)
+                items, error = self.fetch_feed(feed, now=now)
                 prev_host = curr_host
                 id_to_name[feed.id] = feed.name
                 if error:
@@ -281,6 +293,8 @@ class RSSFetcher:
                 article_date_format=feed_config.get("article_date_format", ""),
                 summary_from_body=feed_config.get("summary_from_body", False),
                 max_visits=feed_config.get("max_visits"),
+                frequency=feed_config.get("frequency"),
+                lookback_days=feed_config.get("lookback_days"),
             )
             if feed.id and feed.url:
                 feeds.append(feed)

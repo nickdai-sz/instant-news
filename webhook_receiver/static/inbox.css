@@ -962,6 +962,12 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
   min-width: 11rem;
 }
 
+.channel-timing {
+  display: grid;
+  justify-items: start;
+  gap: 0.3rem;
+}
+
 .channel-link {
   display: inline-flex;
   align-items: center;

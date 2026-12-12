@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
+from trendradar.core.publication_window import PublicationWindow
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, VisitLimitReached, validate_max_visits
 from trendradar.crawler.search.base import (
     BaseSearchProvider,
@@ -109,6 +110,7 @@ class WebSearchFetcher:
         storage_manager: Any = None,
         timezone: str = DEFAULT_TIMEZONE,
         default_max_visits: int = DEFAULT_MAX_VISITS,
+        default_lookback_days: Optional[int] = None,
     ):
         """
         初始化联网搜索抓取器
@@ -132,6 +134,7 @@ class WebSearchFetcher:
         self.storage_manager: Any = storage_manager
         self.timezone: str = timezone or DEFAULT_TIMEZONE
         self.default_max_visits = validate_max_visits(default_max_visits)
+        self.default_lookback_days = default_lookback_days
 
         cfg = self.web_search_config
         self.global_provider: str = str(_cfg_get(cfg, "PROVIDER", "deepseek") or "deepseek").strip().lower()
@@ -303,6 +306,9 @@ class WebSearchFetcher:
         for topic in self.topics:
             budget = VisitBudget(topic.max_visits if topic.max_visits is not None else self.default_max_visits)
             budgets[topic.id] = budget
+            lookback_days = topic.lookback_days if topic.lookback_days is not None else self.default_lookback_days
+            window = PublicationWindow.recent(lookback_days, now) if lookback_days is not None else None
+            publication_query = {"published_from": window.search_date} if window else {}
             provider_name = (topic.provider or self.global_provider or "deepseek").strip().lower()
             id_to_name[topic.id] = topic.name
             id_to_query[topic.id] = " / ".join(topic.queries)
@@ -367,10 +373,11 @@ class WebSearchFetcher:
                             topic_id=topic.id,
                             topic_name=topic.name,
                             ori_question=ori_question,
-                            freshness_days=effective_freshness,
+                            freshness_days=0 if window else effective_freshness,
                             need_content=self.need_content,
-                            exclude_sites=merged_exclude_sites,
+                            exclude_sites=None if window else merged_exclude_sites,
                             reference_date=now,
+                            **publication_query,
                         )
                     success_queries += 1
                 except VisitLimitReached as error:
@@ -386,6 +393,8 @@ class WebSearchFetcher:
                     continue
 
                 for item in raw_items:
+                    if window and not window.includes(item.published_at):
+                        continue
                     if item.url:
                         item.url = normalize_url(item.url)
                     item.topic_id = topic.id
@@ -404,17 +413,22 @@ class WebSearchFetcher:
                 continue
 
             candidates = list(dedup_map.values())
-            filtered_items = self._filter_topic_items(
-                candidates,
-                exclude_words=merged_exclude_words,
-                exclude_sites=merged_exclude_sites,
-                freshness_days=effective_freshness,
-                max_items=effective_max_items,
-            )
+            if window:
+                filtered_items = sorted(candidates, key=lambda item: window.accepted_at(item.published_at), reverse=True)
+                if effective_max_items > 0:
+                    filtered_items = filtered_items[:effective_max_items]
+            else:
+                filtered_items = self._filter_topic_items(
+                    candidates,
+                    exclude_words=merged_exclude_words,
+                    exclude_sites=merged_exclude_sites,
+                    freshness_days=effective_freshness,
+                    max_items=effective_max_items,
+                )
             all_items[topic.id] = filtered_items
             print(
                 f"[联网搜索] 主题「{topic.name}」（{provider_name}）："
-                f"去重候选 {len(candidates)} 条 → 质量筛选后保留 {len(filtered_items)} 条"
+                f"保留 {len(filtered_items)} 条"
             )
 
         total_items = sum(len(items) for items in all_items.values())

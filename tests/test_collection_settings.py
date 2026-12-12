@@ -25,6 +25,28 @@ class CollectionSettingsTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), before.replace('"daily"', '"6h"'))
         self.assertEqual(read_settings(self.config)["default_frequency"], "6h")
 
+    def test_default_frequency_and_lookback_save_together(self):
+        self.queries.write_text("[Policy]\nquery\n", encoding="utf-8")
+        before = self.config.read_bytes()
+        with self.assertRaises(ValueError):
+            change_settings(self.config, {"frequency": "6h", "lookback_days": 0})
+        self.assertEqual(self.config.read_bytes(), before)
+
+        change_settings(self.config, {"frequency": "6h", "lookback_days": 3})
+        saved = read_settings(self.config)
+        self.assertEqual((saved["default_frequency"], saved["default_lookback_days"]), ("6h", 3))
+        self.assertEqual(saved["search_topics"][0]["lookback_days"], 3)
+        self.assertTrue(saved["search_topics"][0]["inherits_lookback"])
+        self.assertIn(b'"6h"  # ', self.config.read_bytes())
+
+        topic_id = saved["search_topics"][0]["id"]
+        change_settings(self.config, {"topic_id": topic_id, "frequency": "30m", "lookback_days": 5})
+        target = read_settings(self.config)["search_topics"][0]
+        self.assertEqual((target["frequency"], target["lookback_days"], target["inherits_lookback"]), ("30m", 5, False))
+        change_settings(self.config, {"topic_id": topic_id, "frequency": "30m", "lookback_days": None})
+        target = read_settings(self.config)["search_topics"][0]
+        self.assertEqual((target["frequency"], target["lookback_days"], target["inherits_lookback"]), ("30m", 3, True))
+
     def test_add_search_topic_after_global_filter_preserves_rules_and_line_endings(self):
         original = "\ufeff[GLOBAL_FILTER]\r\n!广告\r\n"
         self.queries.write_bytes(original.encode())
@@ -37,6 +59,11 @@ class CollectionSettingsTests(unittest.TestCase):
         self.assertEqual(topics[0].queries, ["新型储能政策", "储能 site:gov.cn"])
         self.assertEqual(topics[0].id, topic["id"])
         self.assertEqual(topic["frequency"], "6h")
+        self.assertEqual(topic["lookback_days"], 1)
+        change_settings(self.config, {"topic_id": topic["id"], "lookback_days": 3})
+        saved = read_settings(self.config)["search_topics"][0]
+        self.assertEqual((saved["frequency"], saved["lookback_days"]), ("6h", 3))
+        self.assertIn(b"@lookback_days:3\r\n", self.queries.read_bytes())
 
     def test_add_search_topic_rejects_standalone_directives(self):
         original = "[Policy]\n电网政策\n"

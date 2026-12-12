@@ -10,7 +10,7 @@ DeepSeek 官方联网搜索与网页正文抓取插件
 import email.utils
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -179,6 +179,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
         freshness_days: int = 0,
         exclude_sites: Optional[List[str]] = None,
         reference_date: Optional[datetime] = None,
+        published_from: Optional[date] = None,
     ) -> str:
         """
         组装符合 DeepSeek 长度限制（1~128 字符）的最终搜索词
@@ -193,7 +194,10 @@ class DeepSeekSearchProvider(BaseSearchProvider):
             raise SearchProviderError("搜索词不能为空，请检查搜索任务配置", status_code=400, retryable=False)
 
         date_op = ""
-        if freshness_days > 0 and "after:" not in base_query.lower():
+        if published_from is not None:
+            base_query = " ".join(token for token in base_query.split() if not token.lower().startswith("after:"))
+            date_op = f"after:{published_from.isoformat()}"
+        elif freshness_days > 0 and "after:" not in base_query.lower():
             ref_dt = reference_date if reference_date is not None else datetime.now()
             cutoff = (ref_dt - timedelta(days=freshness_days)).strftime("%Y-%m-%d")
             date_op = f"after:{cutoff}"
@@ -214,7 +218,9 @@ class DeepSeekSearchProvider(BaseSearchProvider):
                 all_ops.append(date_op)
             ops_str = " ".join(all_ops).strip()
 
-            if main_text and ops_str:
+            if published_from is not None and len(ops_str) >= self.max_query_length - 1:
+                assembled = " ".join([date_op, main_text, *existing_ops]).strip()[:self.max_query_length].strip()
+            elif main_text and ops_str:
                 available = self.max_query_length - len(ops_str) - 1
                 if available >= 1:
                     trimmed_text = main_text[:available].strip()
@@ -420,6 +426,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
         need_content: bool = False,
         exclude_sites: Optional[List[str]] = None,
         reference_date: Optional[datetime] = None,
+        published_from: Optional[date] = None,
     ) -> List[SearchItem]:
         """调用 DeepSeek 搜索接口并返回标准 SearchItem 列表"""
         valid, err_msg = self.validate_config()
@@ -431,6 +438,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
             freshness_days=freshness_days,
             exclude_sites=exclude_sites,
             reference_date=reference_date,
+            published_from=published_from,
         )
 
         payload: Dict[str, Any] = {

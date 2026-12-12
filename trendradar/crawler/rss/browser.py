@@ -195,23 +195,24 @@ class AgentBrowser:
             raise BrowserError(f"HTTP {status}")
         return page
 
-    def fetch(self, feed):
+    def fetch(self, feed, *, window=None):
         listing, html = self._page(feed.url)
-        urls = discover_article_urls(html, listing, feed.article_path, feed.listing_title_pattern)
-        if not urls:
-            listing_host = _normalize_host(urlsplit(listing).hostname)
-            for delay in LISTING_RETRY_DELAYS:
-                time.sleep(delay)
-                listing, html = self._snapshot(listing_host)
-                urls = discover_article_urls(html, listing, feed.article_path, feed.listing_title_pattern)
-                if urls:
-                    break
+        title_pattern = "" if window else feed.listing_title_pattern
+        urls = discover_article_urls(html, listing, feed.article_path, title_pattern)
+        listing_host = _normalize_host(urlsplit(listing).hostname)
+        # The site's navigation can be visible before an asynchronously loaded publication list.
+        for delay in LISTING_RETRY_DELAYS:
+            if urls and window is None:
+                break
+            time.sleep(delay)
+            listing, html = self._snapshot(listing_host)
+            urls = discover_article_urls(html, listing, feed.article_path, title_pattern) or urls
         if not urls:
             raise BrowserError("渲染后的发布列表没有匹配的文章链接")
 
         skipped_old = 0
         fresh_urls = urls
-        if self.skip_before_date is not None:
+        if window is None and self.skip_before_date is not None:
             fresh_urls = []
             for url in urls:
                 url_date = extract_url_date(url)
@@ -227,12 +228,14 @@ class AgentBrowser:
         failures = 0
         failure_samples = []
         drop_reasons = Counter()
-        selected = fresh_urls[:feed.max_items or 10]
+        parsed_count = 0
+        visited = 0
+        selected = fresh_urls if window else fresh_urls[:feed.max_items or 10]
         for url in selected:
             try:
                 final, html = self._page(url)
             except VisitLimitReached:
-                if not articles:
+                if not parsed_count:
                     raise
                 break
             except RestrictedPage:
@@ -246,19 +249,26 @@ class AgentBrowser:
                 if reason and reason not in failure_samples and len(failure_samples) < 2:
                     failure_samples.append(reason)
                 continue
+            visited += 1
             article, drop_reason = parse_article_with_reason(
                 html, final, feed.article_timezone or self.default_timezone,
-                feed.article_date_format, feed.summary_from_body,
+                feed.article_date_format, feed.summary_from_body, require_summary=window is None,
             )
             if article:
+                parsed_count += 1
+                if window and not window.includes(article.published_at, feed.article_timezone):
+                    skipped_old += 1
+                    continue
                 articles.append(article)
+                if window and feed.max_items > 0 and len(articles) >= feed.max_items:
+                    break
             else:
                 drop_reasons[drop_reason or "未知原因"] += 1
 
         parts = [f"匹配 {len(urls)} 个链接"]
         if skipped_old:
-            parts.append(f"跳过旧链接 {skipped_old} 条")
-        parts.append(f"抽取 {len(articles)}/{len(selected)} 条")
+            parts.append(f"时效范围外 {skipped_old} 条" if window else f"跳过旧链接 {skipped_old} 条")
+        parts.append(f"保留 {len(articles)} 条，读取 {visited} 个详情页")
         failure_note = f"（{'; '.join(failure_samples)}）" if failure_samples else ""
         parts.append(f"访问失败 {failures} 条{failure_note}")
         if drop_reasons:
@@ -267,7 +277,7 @@ class AgentBrowser:
             parts.append(f"解析丢弃 {dropped} 条（{summary}）")
         print(f"[Agent Browser] {feed.name}: " + "，".join(parts))
 
-        if not articles:
+        if not parsed_count:
             details = []
             if failure_samples:
                 details.append("访问: " + "; ".join(failure_samples))

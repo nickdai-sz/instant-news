@@ -47,7 +47,8 @@
       "url": "https://www.csrc.gov.cn/shenzhen/c104330/zfxxgk_zdgk.shtml?channelid=a3d847e5be4d40a5baaf387be4a56e9b",
       "id": "website-e279f3741e1a5719",
       "category": "未分类",
-      "homepage": "https://www.csrc.gov.cn/"
+      "homepage": "https://www.csrc.gov.cn/",
+      "lookback_days": 60
     }
   ]
 }

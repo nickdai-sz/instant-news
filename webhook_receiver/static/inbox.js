@@ -336,6 +336,7 @@ function renderContent(record, item) {
     blocks: [{rows: [{
       ...item.article,
       number: '1',
+      time: item.article.published_at,
       details: [['作者', item.article.author], ['摘要', item.article.summary]].filter(([, value]) => value),
     }]}],
   } : parseReport(item.content, methodsByLine, defaultMethod);

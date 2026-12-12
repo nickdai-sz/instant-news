@@ -21,17 +21,18 @@ class CollectionScheduleTests(unittest.TestCase):
         self.data_dir = directory.name
         self.now = datetime(2026, 12, 12, 22, tzinfo=ZoneInfo("Asia/Shanghai"))
 
-    def test_website_frequency_and_retry_from_the_collector(self):
+    def test_website_and_rss_follow_their_own_frequencies(self):
         feeds = [
             {"id": "daily", "name": "Daily", "kind": "website", "url": "https://example.org/daily"},
             {"id": "hourly", "name": "Hourly", "kind": "website", "url": "https://example.org/hourly", "frequency": "1h"},
-            {"id": "rss", "name": "RSS", "kind": "rss", "url": "https://example.org/rss"},
+            {"id": "rss", "name": "RSS", "kind": "rss", "url": "https://example.org/rss", "frequency": "2h", "lookback_days": 3},
         ]
         analyzer = self.make_analyzer({"RSS": {"ENABLED": True, "FEEDS": feeds}})
         attempts = []
 
         def fetch(**kwargs):
             ordered = [feed.id for feed in kwargs["feeds"]]
+            self.assertEqual([feed.lookback_days for feed in kwargs["feeds"]], [3 if feed_id == "rss" else 1 for feed_id in ordered])
             attempts.append(ordered)
             failed = ["hourly"] if len(attempts) == 1 else []
             return Mock(fetch_all=Mock(return_value=RSSData(
@@ -49,7 +50,7 @@ class CollectionScheduleTests(unittest.TestCase):
             self.now += timedelta(minutes=45)
             analyzer._crawl_rss_data()
         self.assertEqual(attempts, [
-            ["daily", "hourly", "rss"], ["hourly", "rss"], ["rss"], ["hourly", "rss"], ["daily", "rss"],
+            ["daily", "hourly", "rss"], ["hourly"], ["hourly"], ["daily", "rss"],
         ])
 
     def test_search_frequency_and_save_failure_from_the_collector(self):

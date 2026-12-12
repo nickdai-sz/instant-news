@@ -44,8 +44,9 @@ schedule:
   preset: "morning_evening"             # 预设模板名称（见上方说明）
 
 collection:
-  default_frequency: "daily"          # Agent Browser 和联网搜索共用。按 app.timezone 每天一次
+  default_frequency: "daily"          # 渠道默认频率。按 app.timezone 每天一次
                                       # 也可使用 30m、6h、2d 或 always（每次触发都执行）
+  default_lookback_days: 1             # 渠道默认文章时效，1 天等于往前 24 小时
   default_max_visits: 100              # 新建渠道预填的单次访问上限，已有渠道可单独覆盖
 
 
@@ -81,19 +82,17 @@ platforms:
 # 与热榜数据分开存储，按时间流展示
 # 每个源配置：id(唯一标识)、name(显示名称)、url(订阅地址)
 # enabled: 可选，默认 true
-# max_age_days: 可选，覆盖全局 freshness_filter.max_age_days
+# 渠道可设置 frequency 和 lookback_days，文章时效默认 1 天（24 小时）
 # ===============================================================
 rss:
   enabled: true                       # 启用渠道清单中的 RSS 和 Agent Browser
-  daily_admission: true               # 只收录上海时区当天发布、通过主题和 AI 判断的文章
-  admission_max_candidates: 96        # 每轮最多交给模型判断的候选数量
   browser:
     binary: "~/.local/bin/agent-browser"
     executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     timeout: 12                       # 单次浏览器命令的页面等待时间，单位秒
     interval: 2                       # 同一域名两次页面导航的最小间隔，单位秒
 
-  # 普通 RSS 模式的推送时效；daily_admission 启用时以当天发布规则为准
+  # 旧版 RSS 调用使用的全局配置。渠道采集读取每个渠道的 lookback_days。
   freshness_filter:
     enabled: true                     # 是否启用新鲜度过滤（true=启用, false=关闭）
 
@@ -101,7 +100,7 @@ rss:
                                       # - 正整数：只推送 N 天内的文章
                                       # - 0：禁用过滤，推送所有文章
 
-  # 单个 feed 可配置 max_age_days 覆盖全局设置：
+  # 旧版调用可按 feed 配置 max_age_days 覆盖全局设置：
   # - 不配置：使用全局 freshness_filter.max_age_days（默认 3 天）
   # - 正整数：覆盖全局设置，只推送此天数内的文章
   # - 0：禁用此频道的新鲜度过滤，推送所有文章

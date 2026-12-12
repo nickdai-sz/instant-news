@@ -13,7 +13,6 @@ import sqlite3
 import sys
 import webbrowser
 from contextlib import nullcontext, redirect_stdout
-from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
@@ -24,10 +23,11 @@ from trendradar.core import load_config
 from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
 from trendradar.core.collection_schedule import CollectionRun, cached_collection_items, collector_slot, validate_frequency
 from trendradar.core.config import limit_accounts, parse_multi_account_config
+from trendradar.core.publication_window import DEFAULT_LOOKBACK_DAYS
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, save_visit_stats
 from trendradar.crawler import DataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
-from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old, format_iso_time_friendly
+from trendradar.utils.time import DEFAULT_TIMEZONE, format_iso_time_friendly
 from trendradar.utils.article import article_payload
 from trendradar.notification.articles import send_article_webhooks
 from trendradar.ai import AIAnalyzer, AIAnalysisResult
@@ -1090,41 +1090,24 @@ class NewsAnalyzer:
             from trendradar.storage.base import RSSData
 
             # 构建 RSS 源配置
+            default_lookback_days = self.ctx.config.get("COLLECTION_LOOKBACK_DAYS", DEFAULT_LOOKBACK_DAYS)
             feeds = []
             for feed_config in rss_feeds:
-                # 读取并验证单个 feed 的 max_age_days（可选）
-                max_age_days_raw = feed_config.get("max_age_days")
-                max_age_days = None
-                if max_age_days_raw is not None:
-                    try:
-                        max_age_days = int(max_age_days_raw)
-                        if max_age_days < 0:
-                            feed_id = feed_config.get("id", "unknown")
-                            print(f"[警告] RSS feed '{feed_id}' 的 max_age_days 为负数，将使用全局默认值")
-                            max_age_days = None
-                    except (ValueError, TypeError):
-                        feed_id = feed_config.get("id", "unknown")
-                        print(f"[警告] RSS feed '{feed_id}' 的 max_age_days 格式错误：{max_age_days_raw}")
-                        max_age_days = None
-
-                kind = feed_config.get("kind", "")
-                article_path = feed_config.get("article_path", "")
-                default_max_items = 10 if kind == "website" else 50
                 feed = RSSFeedConfig(
                     id=feed_config.get("id", ""),
                     name=feed_config.get("name", ""),
                     url=feed_config.get("url", ""),
-                    max_items=feed_config.get("max_items", default_max_items),
+                    max_items=feed_config.get("max_items", 0),
                     enabled=feed_config.get("enabled", True),
-                    max_age_days=max_age_days,  # None=使用全局，0=禁用，>0=覆盖
-                    article_path=article_path,
-                    kind=kind,
+                    article_path=feed_config.get("article_path", ""),
+                    kind=feed_config.get("kind", ""),
                     article_timezone=feed_config.get("article_timezone", ""),
                     listing_title_pattern=feed_config.get("listing_title_pattern", ""),
                     article_date_format=feed_config.get("article_date_format", ""),
                     summary_from_body=feed_config.get("summary_from_body", False),
                     frequency=feed_config.get("frequency"),
                     max_visits=feed_config.get("max_visits"),
+                    lookback_days=feed_config.get("lookback_days", default_lookback_days),
                 )
                 if target_id and feed.id != target_id:
                     continue
@@ -1142,14 +1125,14 @@ class NewsAnalyzer:
                 default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
                 frequencies = {
                     feed.id: validate_frequency(
-                        feed.frequency if feed.frequency is not None else default_frequency, f"网页渠道 {feed.id} 的 frequency"
-                    ) if feed.uses_browser else "always"
+                        feed.frequency if feed.frequency is not None else default_frequency, f"渠道 {feed.id} 的 frequency",
+                    )
                     for feed in feeds
                 }
                 collection = CollectionRun(self.storage_manager.data_dir, "website", now, frequencies)
                 feeds = [feed for feed in feeds if feed.id in collection.due]
             if skipped := self._rss_source_total - len(feeds):
-                print(f"[Agent Browser] 本轮跳过 {skipped} 个网站采集任务")
+                print(f"[采集] 本轮按频率跳过 {skipped} 个渠道")
             if not feeds:
                 if self.report_mode == "incremental":
                     return None, None, None, set()
@@ -1162,14 +1145,6 @@ class NewsAnalyzer:
             rss_proxy_url = rss_config.get("PROXY_URL", "") or self.proxy_url or ""
             # 获取配置的时区
             timezone = self.ctx.config.get("TIMEZONE", DEFAULT_TIMEZONE)
-            # 获取新鲜度过滤配置
-            freshness_config = rss_config.get("FRESHNESS_FILTER", {})
-            freshness_enabled = freshness_config.get("ENABLED", True)
-            default_max_age_days = freshness_config.get("MAX_AGE_DAYS", 3)
-
-            daily_admission = rss_config.get("DAILY_ADMISSION", False)
-            skip_before_date = now.date() - timedelta(days=2) if daily_admission else None
-
             fetcher = RSSFetcher(
                 feeds=feeds,
                 request_interval=rss_config.get("REQUEST_INTERVAL", 2000),
@@ -1177,11 +1152,8 @@ class NewsAnalyzer:
                 use_proxy=rss_config.get("USE_PROXY", False),
                 proxy_url=rss_proxy_url,
                 timezone=timezone,
-                freshness_enabled=freshness_enabled,
-                default_max_age_days=default_max_age_days,
-                require_publication_date=daily_admission,
+                require_publication_date=True,
                 browser_config=rss_config.get("BROWSER"),
-                skip_before_date=skip_before_date,
                 default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
             )
 
@@ -1192,25 +1164,9 @@ class NewsAnalyzer:
 
             self._rss_source_failed = len(rss_data.failed_ids)
 
-            has_pending_admission = False
-            if daily_admission:
-                from trendradar.ai.client import AIClient
-                from trendradar.crawler.rss.admission import admit_articles
-
-                admission = admit_articles(
-                    data=rss_data,
-                    client=AIClient(self.ctx.config["AI"]),
-                    word_rules=self.ctx.load_frequency_words(self.frequency_file),
-                    zone_name=timezone,
-                    observed_at=self.ctx.get_time(),
-                    db_path=Path(self.ctx.config["STORAGE"]["LOCAL"]["DATA_DIR"]) / "article_admission.db",
-                    max_candidates=rss_config["ADMISSION_MAX_CANDIDATES"],
-                )
-                has_pending_admission = bool(admission["model_pending"] or admission["model_deferred"])
-
             # 保存到存储后端
             if self.storage_manager.save_rss_data(rss_data):
-                if collection is not None and not has_pending_admission:
+                if collection is not None:
                     collection.record_success(
                         set(rss_data.items) - set(rss_data.failed_ids), rss_data.date, rss_data.crawl_time,
                     )
@@ -1219,15 +1175,14 @@ class NewsAnalyzer:
                 if getattr(self, "_webhook_articles", None) is not None:
                     methods = {feed.id: "website" if feed.uses_browser else "rss" for feed in feeds}
                     records = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
-                    if not daily_admission:
-                        records = self._filter_rss_by_keywords(records)
                     for record in records:
                         self._queue_webhook_article(
                             record["title"], record["url"], record["feed_name"], methods[record["feed_id"]],
                             record["author"], record["summary"], record["content"],
+                            published_at=record["published_at"],
                         )
                 if manual:
-                    self._collection_failed |= bool(self._rss_source_failed or has_pending_admission)
+                    self._collection_failed |= bool(self._rss_source_failed)
                     return None, None, None, set()
                 # 处理 RSS 数据（按模式过滤）并返回用于合并推送
                 return self._process_rss_data_by_mode(rss_data, cached_times=collection.cached_times)
@@ -1296,8 +1251,6 @@ class NewsAnalyzer:
             new_items_dict = self.storage_manager.detect_new_rss_items(rss_data)
             if new_items_dict:
                 raw_rss_items = self._convert_rss_items_to_list(new_items_dict, rss_data.id_to_name)
-        elif self.ctx.rss_config.get("DAILY_ADMISSION"):
-            raw_rss_items = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
         elif self.report_mode == "current":
             latest_data = self.storage_manager.get_latest_rss_data(rss_data.date)
             items = latest_data.items if latest_data else {}
@@ -1436,102 +1389,23 @@ class NewsAnalyzer:
         return rss_stats, rss_new_stats, raw_rss_items, rss_new_urls
 
     def _convert_rss_items_to_list(self, items_dict: Dict, id_to_name: Dict) -> List[Dict]:
-        """将 RSS 条目字典转换为列表格式，并应用新鲜度过滤（用于推送）"""
-        rss_items = []
-        filtered_count = 0
-        filtered_details = []  # 用于 DEBUG 模式下的详细日志
-
-        # 获取新鲜度过滤配置
-        rss_config = self.ctx.rss_config
-        freshness_config = rss_config.get("FRESHNESS_FILTER", {})
-        freshness_enabled = freshness_config.get("ENABLED", True) and not rss_config.get("DAILY_ADMISSION")
-        default_max_age_days = freshness_config.get("MAX_AGE_DAYS", 3)
-        timezone = self.ctx.config.get("TIMEZONE", DEFAULT_TIMEZONE)
-        debug_mode = self.ctx.config.get("DEBUG", False)
-
-        # 构建 feed_id -> max_age_days 的映射
-        feed_max_age_map = {}
-        for feed_cfg in self.ctx.rss_feeds:
-            feed_id = feed_cfg.get("id", "")
-            max_age = feed_cfg.get("max_age_days")
-            if max_age is not None:
-                try:
-                    feed_max_age_map[feed_id] = int(max_age)
-                except (ValueError, TypeError):
-                    pass
-
-        for feed_id, items in items_dict.items():
-            # 确定此 feed 的 max_age_days
-            max_days = feed_max_age_map.get(feed_id)
-            if max_days is None:
-                max_days = default_max_age_days
-
-            for item in items:
-                # 应用新鲜度过滤（仅在启用时）
-                if freshness_enabled and max_days > 0:
-                    if item.published_at and not is_within_days(item.published_at, max_days, timezone):
-                        filtered_count += 1
-                        # 记录详细信息用于 DEBUG 模式
-                        if debug_mode:
-                            days_old = calculate_days_old(item.published_at, timezone)
-                            feed_name = id_to_name.get(feed_id, feed_id)
-                            filtered_details.append({
-                                "title": item.title[:50] + "..." if len(item.title) > 50 else item.title,
-                                "feed": feed_name,
-                                "days_old": days_old,
-                                "max_days": max_days,
-                            })
-                        continue  # 跳过超过指定天数的文章
-
-                rss_items.append({
-                    "title": item.title,
-                    "feed_id": feed_id,
-                    "feed_name": id_to_name.get(feed_id, feed_id),
-                    "url": item.url,
-                    "published_at": item.published_at,
-                    "summary": item.summary,
-                    "author": item.author,
-                    "content": item.content,
-                    "match_summary": rss_config.get("MATCH_SUMMARY", False),
-                })
-
-        # 输出过滤统计
-        if filtered_count > 0:
-            print(f"[RSS] 新鲜度过滤：跳过 {filtered_count} 篇超过指定天数的旧文章（仍保留在数据库中）")
-            # DEBUG 模式下显示详细信息
-            if debug_mode and filtered_details:
-                print(f"[RSS] 被过滤的文章详情（共 {len(filtered_details)} 篇）：")
-                for detail in filtered_details[:10]:  # 最多显示 10 条
-                    days_str = f"{detail['days_old']:.1f}" if detail['days_old'] else "未知"
-                    print(f"  - [{days_str}天前] [{detail['feed']}] {detail['title']} (限制: {detail['max_days']}天)")
-                if len(filtered_details) > 10:
-                    print(f"  ... 还有 {len(filtered_details) - 10} 篇被过滤")
-
-        return rss_items
-
-    def _filter_rss_by_keywords(self, rss_items: List[Dict]) -> List[Dict]:
-        """使用关键词文件过滤 RSS 条目"""
-        try:
-            word_groups, filter_words, global_filters = self.ctx.load_frequency_words(self.frequency_file)
-            if word_groups or filter_words or global_filters:
-                from trendradar.core.frequency import matches_word_groups
-                filtered_items = []
-                for item in rss_items:
-                    title = item.get("title", "")
-                    if matches_word_groups(title, word_groups, filter_words, global_filters):
-                        filtered_items.append(item)
-
-                original_count = len(rss_items)
-                rss_items = filtered_items
-                print(f"[RSS] 关键词过滤后剩余 {len(rss_items)}/{original_count} 条")
-
-                if not rss_items:
-                    print("[RSS] 关键词过滤后没有匹配内容")
-                    return []
-        except FileNotFoundError:
-            # 关键词文件不存在时跳过过滤
-            pass
-        return rss_items
+        """Convert the stored collection results to report records."""
+        match_summary = self.ctx.rss_config.get("MATCH_SUMMARY", False)
+        return [
+            {
+                "title": item.title,
+                "feed_id": feed_id,
+                "feed_name": id_to_name.get(feed_id, feed_id),
+                "url": item.url,
+                "published_at": item.published_at,
+                "summary": item.summary,
+                "author": item.author,
+                "content": item.content,
+                "match_summary": match_summary,
+            }
+            for feed_id, items in items_dict.items()
+            for item in items
+        ]
 
     def _generate_rss_html_report(self, rss_items: list, feeds_info: dict) -> str:
         """生成 RSS HTML 报告"""
@@ -1652,6 +1526,7 @@ class NewsAnalyzer:
                 storage_manager=self.storage_manager,
                 timezone=self.ctx.timezone,
                 default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
+                default_lookback_days=self.ctx.config.get("COLLECTION_LOOKBACK_DAYS", DEFAULT_LOOKBACK_DAYS),
             )
 
             search_data = fetcher.fetch_all()
@@ -1676,6 +1551,7 @@ class NewsAnalyzer:
                             self._queue_webhook_article(
                                 item.title, item.url, item.site_name, "search",
                                 item.author, item.summary or item.snippet, item.content,
+                                published_at=item.published_at,
                             )
                 if manual:
                     self._collection_failed |= bool(self._search_topic_failed)
@@ -2129,9 +2005,9 @@ class NewsAnalyzer:
         except (OSError, sqlite3.Error) as error:
             print(f"[访问] 无法保存本次统计：{error}")
 
-    def _queue_webhook_article(self, title, url, source, method, author, summary, content) -> None:
+    def _queue_webhook_article(self, title, url, source, method, author, summary, content, *, published_at="") -> None:
         try:
-            self._webhook_articles.append(article_payload(title, url, source, method, author, summary, content))
+            self._webhook_articles.append(article_payload(title, url, source, method, author, summary, content, published_at))
         except ValueError:
             print("[文章推送] 跳过缺少有效标题、链接或来源的文章")
 

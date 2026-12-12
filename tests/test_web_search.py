@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -986,7 +986,7 @@ class EndToEndAndCLITests(unittest.TestCase):
                             "rerank_score": 2.4,
                             "authority": 4,
                             "site_name": "国家发改委",
-                            "date": datetime.now().strftime("%Y-%m-%dT08:00:00Z"),
+                            "date": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
                         }
                     ]
                 }

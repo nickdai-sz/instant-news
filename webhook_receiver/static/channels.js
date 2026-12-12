@@ -60,7 +60,7 @@ const urlInput = document.querySelector('#channel-url');
 const articlePathInput = document.querySelector('#channel-article-path');
 const channelQueries = document.querySelector('#channel-queries');
 const channelMaxVisits = document.querySelector('#channel-max-visits');
-const channelFrequencyField = document.querySelector('#channel-frequency-field');
+const channelLookbackDays = document.querySelector('#channel-lookback-days');
 const closeDialogBtn = document.querySelector('#close-channel-dialog');
 const cancelChannel = document.querySelector('#cancel-channel');
 const saveChannel = document.querySelector('#save-channel');
@@ -71,6 +71,8 @@ const frequencyDialog = document.querySelector('#frequency-dialog');
 const frequencyForm = document.querySelector('#frequency-form');
 const frequencyCustomField = document.querySelector('#frequency-custom-field');
 const frequencyCustom = document.querySelector('#frequency-custom');
+const frequencyLookbackDays = document.querySelector('#frequency-lookback-days');
+const frequencyLookbackHint = document.querySelector('#frequency-lookback-hint');
 const frequencySearchStatus = document.querySelector('#frequency-search-status');
 const frequencyError = document.querySelector('#frequency-error');
 const closeFrequencyDialog = document.querySelector('#close-frequency-dialog');
@@ -113,6 +115,7 @@ let collectionSettings = null;
 let frequencyTasks = new Map();
 let selectedFrequencyTarget = '';
 let defaultMaxVisits = 100;
+let defaultLookbackDays = 1;
 let visitStats = {};
 let visitTarget = null;
 let manualJob = null;
@@ -285,7 +288,7 @@ function setBusy(value) {
   editFrequencies.disabled = value;
   saveChannel.disabled = value;
   channelKind.disabled = value;
-  channelFrequency.disabled = value || channelKind.value === 'rss';
+  channelFrequency.disabled = value;
   cancelChannel.disabled = value;
   closeDialogBtn.disabled = value;
   cancelDeleteBtn.disabled = value;
@@ -298,6 +301,7 @@ function setBusy(value) {
   frequencyTarget.disabled = value || !frequencyTasks.size;
   frequencyValue.disabled = value || !frequencyTasks.size;
   frequencyCustom.disabled = value || frequencyValue.value !== 'custom';
+  frequencyLookbackDays.disabled = value || !frequencyTasks.has(selectedFrequencyTarget);
   for (const control of table.querySelectorAll('button')) {
     control.disabled = value;
   }
@@ -514,20 +518,28 @@ function renderTable() {
     kindBadge.textContent = channelKinds[item.kind];
     row.insertCell().append(kindBadge);
 
-    const frequencyCell = row.insertCell();
-    if (item.kind === 'rss') {
-      frequencyCell.textContent = '随采集运行';
-    } else {
-      const frequencyButton = document.createElement('button');
-      frequencyButton.type = 'button';
-      frequencyButton.className = 'ui-btn';
-      frequencyButton.dataset.variant = 'outline';
-      frequencyButton.dataset.size = 'xs';
-      frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认';
-      frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
-      frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
-      frequencyCell.append(frequencyButton);
-    }
+    const timing = document.createElement('div');
+    timing.className = 'channel-timing';
+    const frequencyButton = document.createElement('button');
+    frequencyButton.type = 'button';
+    frequencyButton.className = 'ui-btn';
+    frequencyButton.dataset.variant = 'outline';
+    frequencyButton.dataset.size = 'xs';
+    frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认频率';
+    frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
+    frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
+
+    const lookbackButton = document.createElement('button');
+    lookbackButton.type = 'button';
+    lookbackButton.className = 'ui-btn';
+    lookbackButton.dataset.variant = 'outline';
+    lookbackButton.dataset.size = 'xs';
+    lookbackButton.textContent = `最近 ${item.lookback_days ?? defaultLookbackDays} 天`;
+    lookbackButton.setAttribute('aria-label', `修改 ${item.name} 的文章时效`);
+    if (item.inherits_lookback) lookbackButton.title = '继承默认文章时效';
+    lookbackButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`, true));
+    timing.append(frequencyButton, lookbackButton);
+    row.insertCell().append(timing);
 
     const visitWrap = document.createElement('div');
     visitWrap.className = 'channel-source';
@@ -646,6 +658,7 @@ async function fetchCatalog(revealId) {
   ]);
   searchCatalogReady = Array.isArray(settings?.search_topics);
   defaultMaxVisits = settings?.default_max_visits ?? defaultMaxVisits;
+  defaultLookbackDays = settings?.default_lookback_days ?? defaultLookbackDays;
   visitStats = settings?.visit_stats ?? visitStats;
   allItems = [
     ...items.filter(item => item.kind === 'website' || item.kind === 'rss'),
@@ -739,8 +752,6 @@ function updateChannelForm() {
   rssUrlInput.required = kind === 'rss';
   urlInput.required = kind === 'website';
   channelQueries.required = kind === 'search';
-  channelFrequencyField.hidden = kind === 'rss';
-  channelFrequency.disabled = kind === 'rss';
   nameInput.placeholder = {rss: '例如：机构公告订阅', website: '例如：国际能源署 IEA', search: '例如：储能政策'}[kind];
   showFormError();
 }
@@ -817,6 +828,14 @@ function selectFrequencyTarget(key) {
   const preset = options.some(option => option.value === value);
   frequencyValue.update({options, value: preset ? value : 'custom'});
   frequencyCustom.value = preset ? '' : value;
+  const isDefault = task.kind === 'default';
+  const inheritedDays = collectionSettings?.default_lookback_days ?? defaultLookbackDays;
+  frequencyLookbackDays.required = isDefault;
+  frequencyLookbackDays.value = task.inherits_lookback ? '' : String(task.lookback_days ?? inheritedDays);
+  frequencyLookbackDays.placeholder = isDefault ? '' : `继承默认（${inheritedDays} 天）`;
+  frequencyLookbackHint.textContent = isDefault
+    ? '从采集开始时往前计算，1 天等于 24 小时。'
+    : `从采集开始时往前计算，1 天等于 24 小时。留空继承默认的 ${inheritedDays} 天。`;
   updateFrequencyInput();
   showFrequencyError();
 }
@@ -826,11 +845,13 @@ function renderFrequencyTargets(target) {
   if (collectionSettings) {
     frequencyTasks.set('default', {
       kind: 'default',
-      label: '默认频率（适用于继承默认的任务）',
+      label: '全局默认（适用于继承默认设置的渠道）',
       frequency: collectionSettings.default_frequency,
+      lookback_days: collectionSettings.default_lookback_days,
     });
   }
   const groups = [
+    ['RSS', allItems.filter(item => item.kind === 'rss'), 'rss'],
     ['Agent Browser', allItems.filter(item => item.kind === 'website'), 'website'],
     ['联网搜索', collectionSettings?.search_topics ?? [], 'search'],
   ];
@@ -850,7 +871,7 @@ function renderFrequencyTargets(target) {
   if (key) selectFrequencyTarget(key);
 }
 
-async function openFrequencyDialog(target = 'default') {
+async function openFrequencyDialog(target = 'default', focusLookback = false) {
   if (busy) return;
   collectionSettings = null;
   frequencyTasks.clear();
@@ -858,6 +879,9 @@ async function openFrequencyDialog(target = 'default') {
   frequencyTarget.update({options: [], value: '', placeholder: '正在读取…'});
   frequencyCustomField.hidden = true;
   frequencySearchStatus.textContent = '';
+  frequencyLookbackDays.value = '';
+  frequencyLookbackDays.placeholder = '';
+  frequencyLookbackHint.textContent = '';
   showFrequencyError();
   setBusy(true);
   frequencyDialog.showModal();
@@ -866,7 +890,7 @@ async function openFrequencyDialog(target = 'default') {
     if (collectionSettings.search_topics === null) {
       frequencySearchStatus.textContent = '无法读取联网搜索任务，请检查搜索任务文件。';
     } else if (!collectionSettings.search_enabled) {
-      frequencySearchStatus.textContent = '联网搜索当前已停用，可预先设置任务频率。';
+      frequencySearchStatus.textContent = '联网搜索当前已停用，可预先保存采集设置。';
     }
     renderFrequencyTargets(target);
   } catch (error) {
@@ -874,7 +898,10 @@ async function openFrequencyDialog(target = 'default') {
     showFrequencyError(error.message);
   } finally {
     setBusy(false);
-    if (frequencyTasks.size) frequencyTarget.focus();
+    if (frequencyTasks.size) {
+      if (focusLookback) frequencyLookbackDays.focus();
+      else frequencyTarget.focus();
+    }
   }
 }
 
@@ -884,22 +911,22 @@ async function submitFrequency(event) {
   if (busy || !task) return;
   const value = frequencyValue.value;
   const frequency = value === 'inherit' ? null : value === 'custom' ? frequencyCustom.value.trim() : value;
+  const lookback_days = frequencyLookbackDays.value === '' ? null : frequencyLookbackDays.valueAsNumber;
+  if (lookback_days !== null && (!Number.isSafeInteger(lookback_days) || lookback_days < 1)) {
+    showFrequencyError('文章时效须为正整数天数');
+    return;
+  }
   let path = collectionApi;
-  const payload = {frequency};
-  if (task.kind === 'website') path = `${channelApi}/${encodeURIComponent(task.id)}`;
+  const payload = {frequency, lookback_days};
+  if (task.kind === 'website' || task.kind === 'rss') path = `${channelApi}/${encodeURIComponent(task.id)}`;
   if (task.kind === 'search') payload.topic_id = task.id;
   setBusy(true);
   showFrequencyError();
   try {
-    const {item} = await requestJson(path, 'PATCH', payload);
-    if (task.kind !== 'default') {
-      allItems = allItems.map(current => current.kind === task.kind && current.id === task.id
-        ? (item ?? {...current, frequency})
-        : current);
-      renderTable();
-    }
+    await requestJson(path, 'PATCH', payload);
     frequencyDialog.close();
-    showToast(task.name ? `已保存「${task.name}」的采集频率` : '已保存默认采集频率');
+    showToast(task.name ? `已保存「${task.name}」的采集设置` : '已保存默认采集设置');
+    await fetchCatalog().catch(() => showPageError('采集设置已保存，请刷新页面查看最新值。'));
   } catch (error) {
     showFrequencyError(error.message);
   } finally {
@@ -984,6 +1011,7 @@ addChannel.addEventListener('click', () => {
   channelKind.value = kindFilter === 'all' ? 'website' : kindFilter;
   channelFrequency.value = '';
   channelMaxVisits.value = String(defaultMaxVisits);
+  channelLookbackDays.value = String(defaultLookbackDays);
   updateChannelForm();
   dialog.showModal();
   channelKind.focus();
@@ -1002,11 +1030,17 @@ form.addEventListener('submit', event => {
     name: nameInput.value.trim(),
     kind: channelKind.value,
     max_visits: channelMaxVisits.valueAsNumber,
+    lookback_days: channelLookbackDays.valueAsNumber,
   };
   if (!Number.isSafeInteger(data.max_visits) || data.max_visits < 1) {
     showFormError('访问上限须为正整数');
     return;
   }
+  if (!Number.isSafeInteger(data.lookback_days) || data.lookback_days < 1) {
+    showFormError('文章时效须为正整数天数');
+    return;
+  }
+  if (data.lookback_days === defaultLookbackDays) delete data.lookback_days;
   if (data.kind === 'rss') {
     data.url = rssUrlInput.value.trim();
     if (rssMaxInput.value !== '') data.max_items = Number(rssMaxInput.value);
@@ -1016,7 +1050,7 @@ form.addEventListener('submit', event => {
   } else {
     data.queries = channelQueries.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   }
-  if (data.kind !== 'rss' && channelFrequency.value.trim()) {
+  if (channelFrequency.value.trim()) {
     data.frequency = channelFrequency.value.trim();
   }
   editChannel(channelApi, 'POST', data, `已新增「${data.name}」`);

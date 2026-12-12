@@ -57,6 +57,7 @@ COLLECTION_DIRECTORIES = {
 META_DATE_KEYS = (
     "article:published_time", "datepublished", "pubdate", "publishdate", "publish_date", "firstpublishedtime",
 )
+PUBLICATION_TABLE_LABELS = {"发文日期", "发布日期", "发布时间", "publication date", "published on"}
 CHINESE_DATE_RE = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?")
 YMD_DATE_RE = re.compile(
     r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})"
@@ -99,6 +100,7 @@ class PublisherPage(HTMLParser):
         self.fallback_times = []
         self.publication_times = []
         self.fallback_publication_times = []
+        self.publication_table_dates = []
         self.labelled_author = ""
         self.saw_body = False
         self._tags = []
@@ -314,7 +316,12 @@ class PublisherPage(HTMLParser):
         if not cleaned:
             return
         date_target = self.publication_times if self._reading_body else self.fallback_publication_times
-        if self._pending_label == "date":
+        if self._pending_label == "table_date":
+            self._pending_label = None
+            if "td" in self._tags and (match := LABELLED_DATE_VALUE_RE.match(cleaned)):
+                self.publication_table_dates.append(match.group(1).strip())
+                return
+        elif self._pending_label == "date":
             self._pending_label = None
             if match := LABELLED_DATE_VALUE_RE.match(cleaned):
                 date_target.append(match.group(1).strip())
@@ -324,6 +331,9 @@ class PublisherPage(HTMLParser):
             if not self.labelled_author and (match := LABELLED_AUTHOR_VALUE_RE.match(cleaned)):
                 self.labelled_author = match.group(1).strip()
                 return
+        if "th" in self._tags and cleaned.rstrip(":： ").casefold() in PUBLICATION_TABLE_LABELS:
+            self._pending_label = "table_date"
+            return
         if LABELLED_DATE_ONLY_RE.fullmatch(cleaned):
             self._pending_label = "date"
             return
@@ -416,7 +426,7 @@ def _min_summary_length(text: str) -> int:
 
 def parse_article_with_reason(
     body: str, url: str, article_timezone: str = "", article_date_format: str = "",
-    summary_from_body: bool = False,
+    summary_from_body: bool = False, *, require_summary: bool = True,
 ) -> tuple[ParsedRSSItem | None, str]:
     page = PublisherPage(body)
     metadata = _article_metadata(page.structured)
@@ -433,6 +443,7 @@ def parse_article_with_reason(
 
     date_candidates = [
         *(item.get("datePublished") for item in metadata),
+        *page.publication_table_dates,
         *(page.meta.get(key) for key in META_DATE_KEYS),
         *page.publication_times,
         *page.fallback_publication_times,
@@ -467,7 +478,7 @@ def parse_article_with_reason(
         summary = body_summary or (summary if not summary_from_body else "")
         if not summary and content:
             summary = next((block for block in content.splitlines() if len(block) >= _min_summary_length(block)), "")
-    if not summary:
+    if not summary and require_summary:
         return None, "缺少摘要"
 
     author = ""

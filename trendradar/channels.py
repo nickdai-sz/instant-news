@@ -9,14 +9,15 @@ from urllib.parse import SplitResult, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trendradar.core.collection_schedule import validate_frequency
+from trendradar.core.publication_window import DEFAULT_LOOKBACK_DAYS, validate_lookback_days
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, validate_max_visits
 from trendradar.utils.config_file import replace_config_text
 
 CHANNEL_KINDS = {"hotlist", "rss", "website", "dataset"}
 PUBLIC_FIELDS = ("id", "name", "kind", "category", "homepage", "enabled")
 EDITABLE_KINDS = {"rss", "website"}
-WEBSITE_FIELDS = {"article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body", "frequency"}
-CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits"} | WEBSITE_FIELDS
+WEBSITE_FIELDS = {"article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body"}
+CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits", "frequency", "lookback_days"} | WEBSITE_FIELDS
 _WRITE_LOCK = Lock()
 
 
@@ -52,6 +53,10 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         _check_url(channel["homepage"], channel_id)
         if kind in {"rss", "website"}:
             _check_url(channel.get("url"), channel_id)
+            if "frequency" in channel:
+                validate_frequency(channel["frequency"], f"渠道 {channel_id} 的 frequency")
+            if "lookback_days" in channel:
+                validate_lookback_days(channel["lookback_days"])
             if channel.get("max_visits") is not None:
                 validate_max_visits(channel["max_visits"], f"渠道 {channel_id} 的访问上限")
             max_items = channel.get("max_items")
@@ -63,8 +68,6 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         if kind == "dataset" and channel.get("enabled", True):
             raise ValueError(f"结构化数据源尚未配置适配器：{channel_id}")
         if kind == "website":
-            if "frequency" in channel:
-                validate_frequency(channel["frequency"], f"网页渠道 {channel_id} 的 frequency")
             path_pattern = channel.get("article_path", "")
             if not isinstance(path_pattern, str) or (path_pattern and not path_pattern.startswith("/")):
                 raise ValueError(f"文章路径规则须以 / 开头：{channel_id}")
@@ -99,25 +102,32 @@ def _check_url(url: object, channel_id: str) -> SplitResult:
     return parts
 
 
-def public_channels(path: Path, *, kinds: set[str] | None = None) -> dict:
+def public_channels(
+    path: Path, *, kinds: set[str] | None = None, default_lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+) -> dict:
     return {
         "version": 1,
-        "items": [_public_channel(item) for item in load_channels(path) if kinds is None or item["kind"] in kinds],
+        "items": [
+            _public_channel(item, default_lookback_days)
+            for item in load_channels(path) if kinds is None or item["kind"] in kinds
+        ],
     }
 
 
-def _public_channel(channel: dict) -> dict:
+def _public_channel(channel: dict, default_lookback_days: int) -> dict:
     public = {**{field: channel[field] for field in PUBLIC_FIELDS[:-1]}, "enabled": channel.get("enabled", True)}
-    if channel["kind"] == "website":
-        public["frequency"] = channel.get("frequency")
     if channel["kind"] in EDITABLE_KINDS:
+        public["frequency"] = channel.get("frequency")
         public["max_visits"] = channel.get("max_visits")
+        public["lookback_days"] = channel.get("lookback_days", default_lookback_days)
+        public["inherits_lookback"] = "lookback_days" not in channel
     return public
 
 
 def change_channel(
     path: Path, operation: str, channel_id: str = "", payload: dict | None = None,
     *, allowed_kinds: set[str] | None = None, default_max_visits: int = DEFAULT_MAX_VISITS,
+    default_lookback_days: int = DEFAULT_LOOKBACK_DAYS,
 ) -> dict:
     """Validate the complete catalog and replace it atomically after a local edit."""
     with _WRITE_LOCK:
@@ -169,16 +179,17 @@ def change_channel(
                 if not isinstance(payload, dict) or set(payload) != {"enabled"} or type(payload["enabled"]) is not bool:
                     raise ValueError("启用状态须为 true 或 false")
                 if record.get("enabled", True) == payload["enabled"]:
-                    return _public_channel(record)
+                    return _public_channel(record, default_lookback_days)
                 record["enabled"] = payload["enabled"]
-            elif operation == "frequency":
-                if record["kind"] != "website" or not isinstance(payload, dict) or set(payload) != {"frequency"}:
-                    raise ValueError("仅 Agent Browser 渠道可指定采集频率")
-                frequency = payload["frequency"]
-                if frequency is None:
-                    record.pop("frequency", None)
-                else:
-                    record["frequency"] = validate_frequency(frequency, "采集频率")
+            elif operation in {"timing", "frequency", "lookback_days"}:
+                fields = {"frequency", "lookback_days"} if operation == "timing" else {operation}
+                if record["kind"] not in EDITABLE_KINDS or not isinstance(payload, dict) or payload.keys() != fields:
+                    raise ValueError("请填写渠道的采集设置")
+                for field, value in payload.items():
+                    if value is None:
+                        record.pop(field, None)
+                    else:
+                        record[field] = value
             elif operation == "max_visits":
                 if record["kind"] not in EDITABLE_KINDS or not isinstance(payload, dict) or set(payload) != {"max_visits"}:
                     raise ValueError("请填写渠道访问上限")
@@ -192,4 +203,4 @@ def change_channel(
 
         _validate_catalog(catalog)
         replace_config_text(path, json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
-        return _public_channel(record)
+        return _public_channel(record, default_lookback_days)

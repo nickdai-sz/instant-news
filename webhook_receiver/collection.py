@@ -10,8 +10,10 @@ from yaml.nodes import MappingNode
 
 from trendradar.core.collection_schedule import validate_frequency
 from trendradar.core.loader import (
-    _load_storage_config, _load_web_search_config, load_collection_frequency, load_collection_max_visits,
+    _load_storage_config, _load_web_search_config, load_collection_frequency, load_collection_lookback_days,
+    load_collection_max_visits,
 )
+from trendradar.core.publication_window import validate_lookback_days
 from trendradar.core.visit_budget import load_visit_stats, validate_max_visits
 from trendradar.crawler.search.query_parser import (
     append_search_topic,
@@ -19,6 +21,7 @@ from trendradar.crawler.search.query_parser import (
     remove_search_topic,
     resolve_search_queries_path,
     update_search_topic_frequency,
+    update_search_topic_lookback_days,
     update_search_topic_max_visits,
 )
 from trendradar.utils.config_file import replace_config_text
@@ -33,10 +36,23 @@ def _search_config(data: dict) -> dict:
     return _load_web_search_config(data)
 
 
+def read_channel_defaults(config: Path) -> tuple[int, int]:
+    try:
+        data = yaml.safe_load(config.read_bytes())
+    except FileNotFoundError:
+        data = {}
+    except yaml.YAMLError as error:
+        raise ValueError("主配置格式有误") from error
+    if not isinstance(data, dict):
+        raise ValueError("主配置须为 YAML 对象")
+    return load_collection_max_visits(data), load_collection_lookback_days(data)
+
+
 def read_settings(config: Path, *, work_dir: Path | None = None) -> dict:
     data = yaml.safe_load(config.read_bytes())
     search = _search_config(data)
     frequency = load_collection_frequency(data)
+    lookback_days = load_collection_lookback_days(data)
     queries = resolve_search_queries_path(search["QUERIES_FILE"])
     try:
         topics, _, _ = parse_search_queries_content(queries.read_text(encoding="utf-8-sig"))
@@ -52,56 +68,78 @@ def read_settings(config: Path, *, work_dir: Path | None = None) -> dict:
     return {
         "default_frequency": frequency,
         "default_max_visits": load_collection_max_visits(data),
+        "default_lookback_days": lookback_days,
         "visit_stats": {f"{kind}:{task_id}": row for (kind, task_id), row in stats.items()},
         "search_enabled": search["ENABLED"],
         "search_topics": (
-            [{"id": topic.id, "name": topic.name, "frequency": topic.frequency, "max_visits": topic.max_visits} for topic in topics]
+            [_public_search_topic(topic, lookback_days) for topic in topics]
             if topics is not None else None
         ),
     }
 
 
+def _public_search_topic(topic, default_lookback_days: int) -> dict:
+    return {
+        "id": topic.id, "name": topic.name, "frequency": topic.frequency, "max_visits": topic.max_visits,
+        "lookback_days": topic.lookback_days if topic.lookback_days is not None else default_lookback_days,
+        "inherits_lookback": topic.lookback_days is None,
+    }
+
+
 def change_settings(config: Path, payload: dict) -> None:
     with _CONFIG_LOCK:
-        if payload.keys() == {"frequency"}:
-            frequency = validate_frequency(payload["frequency"], "默认采集频率")
-            _update_collection_default(config, "default_frequency", frequency)
-            return
         if payload.keys() == {"max_visits"}:
-            _update_collection_default(config, "default_max_visits", validate_max_visits(payload["max_visits"]))
+            _update_collection_defaults(config, {"default_max_visits": validate_max_visits(payload["max_visits"])})
+            return
+        if payload and payload.keys() <= {"frequency", "lookback_days"}:
+            values = {}
+            if "frequency" in payload:
+                values["default_frequency"] = validate_frequency(payload["frequency"], "默认采集频率")
+            if "lookback_days" in payload:
+                values["default_lookback_days"] = validate_lookback_days(payload["lookback_days"])
+            _update_collection_defaults(config, values)
             return
         if not isinstance(payload.get("topic_id"), str) or payload.keys() not in (
-            {"frequency", "topic_id"}, {"max_visits", "topic_id"},
+            {"frequency", "topic_id"}, {"max_visits", "topic_id"}, {"lookback_days", "topic_id"},
+            {"frequency", "lookback_days", "topic_id"},
         ):
             raise ValueError("请填写有效的采集设置")
         search = _search_config(yaml.safe_load(config.read_bytes()))
         path = resolve_search_queries_path(search["QUERIES_FILE"]).resolve()
         content = path.read_bytes().decode("utf-8")
+        updated = content
+        topic_id = payload["topic_id"]
         if "frequency" in payload:
-            updated = update_search_topic_frequency(content, payload["topic_id"], payload["frequency"])
-        else:
-            updated = update_search_topic_max_visits(content, payload["topic_id"], payload["max_visits"])
+            updated = update_search_topic_frequency(updated, topic_id, payload["frequency"])
+        if "max_visits" in payload:
+            updated = update_search_topic_max_visits(updated, topic_id, payload["max_visits"])
+        if "lookback_days" in payload:
+            updated = update_search_topic_lookback_days(updated, topic_id, payload["lookback_days"])
         if updated != content:
             replace_config_text(path, updated)
 
 
 def add_search_topic(config: Path, payload: dict) -> dict:
     name, queries, frequency = payload.get("name"), payload.get("queries"), payload.get("frequency")
-    if payload.keys() - {"kind", "name", "queries", "frequency", "max_visits"} or not isinstance(name, str) or (
+    if payload.keys() - {"kind", "name", "queries", "frequency", "max_visits", "lookback_days"} or not isinstance(name, str) or (
         not isinstance(queries, list) or not all(isinstance(query, str) for query in queries)
     ):
         raise ValueError("请填写搜索主题名称和搜索词")
+    lookback_days = validate_lookback_days(payload["lookback_days"]) if "lookback_days" in payload else None
     with _CONFIG_LOCK:
         config_data = yaml.safe_load(config.read_bytes())
         search = _search_config(config_data)
+        default_lookback_days = load_collection_lookback_days(config_data)
         max_visits = payload.get("max_visits")
         if max_visits is None:
             max_visits = load_collection_max_visits(config_data)
         path = resolve_search_queries_path(search["QUERIES_FILE"]).resolve()
         content = path.read_bytes().decode("utf-8")
-        updated, topic = append_search_topic(content, name.strip(), [query.strip() for query in queries], frequency, max_visits)
+        updated, topic = append_search_topic(
+            content, name.strip(), [query.strip() for query in queries], frequency, max_visits, lookback_days=lookback_days,
+        )
         replace_config_text(path, updated)
-    return {"id": topic.id, "name": topic.name, "frequency": topic.frequency, "max_visits": topic.max_visits}
+    return _public_search_topic(topic, default_lookback_days)
 
 
 def delete_search_topic(config: Path, topic_id: str) -> None:
@@ -128,14 +166,10 @@ def _insert_yaml_field(text: str, mapping: MappingNode, field: str, value: str) 
     return text[:offset] + f"{field}: {value}{newline}{indent}" + text[offset:]
 
 
-def _update_collection_default(config: Path, field_name: str, value: str | int) -> None:
-    text = config.read_bytes().decode("utf-8")
-    raw = yaml.safe_load(text)
+def _set_collection_default(text: str, field_name: str, value: str | int) -> str:
     root = yaml.compose(text, Loader=yaml.SafeLoader)
-    if not isinstance(raw, dict) or not isinstance(root, MappingNode):
+    if not isinstance(root, MappingNode):
         raise ValueError("主配置须为 YAML 对象")
-    load_collection_frequency(raw)
-    load_collection_max_visits(raw)
     collection = _mapping_value(root, "collection")
     serialized = json.dumps(value)
     entry = f"{{{field_name}: {serialized}}}"
@@ -149,7 +183,21 @@ def _update_collection_default(config: Path, field_name: str, value: str | int) 
         updated = _insert_yaml_field(text, collection, field_name, serialized)
     else:
         updated = text[:field.start_mark.index] + serialized + text[field.end_mark.index:]
-    expected = {**raw, "collection": {**(raw.get("collection") or {}), field_name: value}}
+    return updated
+
+
+def _update_collection_defaults(config: Path, values: dict[str, str | int]) -> None:
+    text = config.read_bytes().decode("utf-8")
+    raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ValueError("主配置须为 YAML 对象")
+    load_collection_frequency(raw)
+    load_collection_max_visits(raw)
+    load_collection_lookback_days(raw)
+    updated = text
+    for key, value in values.items():
+        updated = _set_collection_default(updated, key, value)
+    expected = {**raw, "collection": {**(raw.get("collection") or {}), **values}}
     if yaml.safe_load(updated) != expected:
         raise ValueError("主配置的采集设置无法单独更新")
     if updated != text:

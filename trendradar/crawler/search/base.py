@@ -11,7 +11,7 @@
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from trendradar.storage.base import SearchItem
@@ -53,6 +53,7 @@ class SearchTopicConfig:
     provider: Optional[str] = None                      # @provider:xxx 覆盖全局引擎，None 表示使用全局设置
     frequency: Optional[str] = None                     # @frequency:xxx 覆盖全局采集频率
     max_visits: Optional[int] = None                    # @max_visits:N 覆盖单次访问上限
+    lookback_days: Optional[int] = None                 # @lookback_days:N 按发布时间收录
 
 
 @dataclass
@@ -114,6 +115,7 @@ class BaseSearchProvider(ABC):
         need_content: bool = False,
         exclude_sites: Optional[List[str]] = None,
         reference_date: Optional[datetime] = None,
+        published_from: Optional[date] = None,
     ) -> List[SearchItem]:
         """
         执行单次联网搜索并返回标准 SearchItem 列表
@@ -128,6 +130,7 @@ class BaseSearchProvider(ABC):
             need_content: 是否顺带抓取网页完整正文
             exclude_sites: 需要排除的网站域名列表
             reference_date: 计算日期范围时的基准时间（默认当前时间）
+            published_from: 对应发布时间窗口起点的日历日期
 
         Returns:
             SearchItem 列表
