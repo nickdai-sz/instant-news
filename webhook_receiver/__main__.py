@@ -25,6 +25,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 CHANNELS_API = "/api/v1/channels"
 COLLECTION_API = "/api/v1/collection"
 MANUAL_COLLECTION_API = COLLECTION_API + "/run"
+SEARCH_TOPICS_API = COLLECTION_API + "/search-topics/"
 SITE_CHANNEL_KINDS = {"rss", "website"}
 STATIC_DIR = Path(__file__).with_name("static")
 STATIC_ROUTES = {
@@ -35,6 +36,7 @@ STATIC_ROUTES = {
     "/channel-controls.css": ("channel-controls.css", "text/css; charset=utf-8"),
     "/inbox.css": ("inbox.css", "text/css; charset=utf-8"),
     "/inbox.js": ("inbox.js", "text/javascript; charset=utf-8"),
+    "/pagination.js": ("pagination.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -240,6 +242,16 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._change_channel_by_id("edit")
 
     def do_DELETE(self) -> None:
+        path = self.path.partition("?")[0]
+        if path.startswith(SEARCH_TOPICS_API):
+            if not self._local_host():
+                return
+            topic_id = path.removeprefix(SEARCH_TOPICS_API)
+            if not topic_id or "/" in topic_id:
+                self._json(HTTPStatus.NOT_FOUND, {"error": "联网搜索主题不存在，请刷新设置"})
+                return
+            self._collection_settings(delete_topic_id=topic_id)
+            return
         self._change_channel_by_id("delete")
 
     def _change_channel_by_id(self, operation: str) -> None:
@@ -298,26 +310,29 @@ class InboxHandler(BaseHTTPRequestHandler):
             return
         self._json(HTTPStatus.ACCEPTED, status)
 
-    def _collection_settings(self, update: bool = False) -> None:
+    def _collection_settings(self, update: bool = False, *, delete_topic_id: str | None = None) -> None:
+        if (update or delete_topic_id is not None) and not self._allow_local_edit():
+            return
         payload = None
         if update:
-            if not self._allow_local_edit():
-                return
             payload = self._read_json()
             if payload is None:
                 return
         try:
             import yaml
-            from .collection import change_settings, read_settings
+            from .collection import change_settings, delete_search_topic, read_settings
         except ImportError:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法加载采集设置，请检查项目环境"})
             return
         try:
-            if payload is None:
-                result = read_settings(self.server.config, work_dir=self.server.manual_collection.work_dir)
-            else:
+            if delete_topic_id is not None:
+                delete_search_topic(self.server.config, delete_topic_id)
+                result = {"deleted": True}
+            elif payload is not None:
                 change_settings(self.server.config, payload)
                 result = {"saved": True}
+            else:
+                result = read_settings(self.server.config, work_dir=self.server.manual_collection.work_dir)
         except KeyError:
             self._json(HTTPStatus.NOT_FOUND, {"error": "联网搜索主题不存在，请刷新设置"})
             return

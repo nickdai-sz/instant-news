@@ -1362,7 +1362,7 @@ python3 -B -m webhook_receiver
 GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 ```
 
-打开 [本地推送记录](http://127.0.0.1:8765/)，可刷新、按标题或正文查询，并展开查看消息。收件箱从分批报告中逐篇识别文章。URL 或标准化标题任一已出现时，只展示首次收录。标题比较保留字母、汉字和数字，忽略标点、空格、符号和大小写；展示时使用原始标题。历史消息原文仍保存在 SQLite 中。
+打开 [本地推送记录](http://127.0.0.1:8765/)，可刷新、按标题或正文查询。列表每页显示 20 条，默认折叠，点击标题可查看消息。收件箱从分批报告中逐篇识别文章。URL 或标准化标题任一已出现时，只展示首次收录。标题比较保留字母、汉字和数字，忽略标点、空格、符号和大小写。展示时使用原始标题。历史消息原文仍保存在 SQLite 中。
 
 推送记录在每篇资讯旁展示 RSS、网页爬取、联网搜索或热榜徽标，折叠时可看到该批包含的获取方式。收件时会结合报告区块和渠道配置保存徽标，历史记录在首次升级时补标。
 
@@ -1374,7 +1374,7 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 ##### 能源资讯渠道
 
-本机的 [渠道清单](http://127.0.0.1:8765/channels) 管理 RSS、Agent Browser 和联网搜索。RSS 和网站来源保存在 [`config/channels.json`](config/channels.json)。联网搜索主题保存在 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有来源时请保留 `id`。
+本机的 [渠道清单](http://127.0.0.1:8765/channels) 管理 RSS、Agent Browser 和联网搜索。筛选后的列表每页显示 20 个渠道。RSS 和网站来源保存在 [`config/channels.json`](config/channels.json)。联网搜索主题保存在 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有来源时请保留 `id`。
 
 「新增渠道」按接入方式显示配置字段。RSS 填订阅地址，Agent Browser 填发布列表地址，可选填文章路径规则；联网搜索按行填写搜索词。RSS 和网站来源默认启用，可在清单中停用。
 

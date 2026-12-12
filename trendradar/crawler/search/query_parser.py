@@ -31,6 +31,7 @@ _PROVIDER_DIRECTIVE_RE = re.compile(r"^@provider:\s*(\S+)$", re.IGNORECASE)
 _MAX_ITEMS_DIRECTIVE_RE = re.compile(r"^@(\d+)$")
 _FRESHNESS_DIRECTIVE_RE = re.compile(r"^~(\d+)[dD]$")
 _EXCLUDE_SITE_LINE_RE = re.compile(r"^-site:\s*(\S+)$", re.IGNORECASE)
+_RESERVED_TOPIC_ID_RE = re.compile(r"# TrendRadar reserved search topic ID: (topic_[0-9a-f]{8}(?:_\d+)?)")
 _LINE_BREAK = r"(?:\r\n|\r(?!\n)|(?<!\r)\n)"
 _BLOCK_SEPARATOR = re.compile(rf"({_LINE_BREAK}\s*{_LINE_BREAK})")
 _INLINE_OPERATOR_RE = re.compile(
@@ -136,12 +137,9 @@ def _parse_search_blocks(blocks):
     topic_blocks: dict[str, int] = {}
 
     for index in range(0, len(blocks), 2):
-        block = blocks[index]
-        lines = [
-            line.strip()
-            for line in re.split(_LINE_BREAK, block)
-            if line.strip() and not line.strip().startswith("#")
-        ]
+        raw_lines = [line.strip() for line in re.split(_LINE_BREAK, blocks[index])]
+        used_ids.update(match[1] for line in raw_lines if (match := _RESERVED_TOPIC_ID_RE.fullmatch(line)))
+        lines = [line for line in raw_lines if line and not line.startswith("#")]
         if not lines:
             continue
 
@@ -291,6 +289,43 @@ def _update_search_directive(content: str, topic_id: str, field: str, value: str
         newline = match[0] if match else "\n"
         stripped = block.rstrip("\r\n")
         blocks[index] = f"{stripped}{newline}{directive}{value}{block[len(stripped):]}"
+    return bom + "".join(blocks)
+
+
+def remove_search_topic(content: str, topic_id: str) -> str:
+    """Remove one topic while preserving section markers, comments and other topics."""
+    bom = "\ufeff" if content.startswith("\ufeff") else ""
+    blocks = _BLOCK_SEPARATOR.split(content.removeprefix(bom))
+    _, _, _, topic_blocks = _parse_search_blocks(blocks)
+    index = topic_blocks[topic_id]
+    block = blocks[index]
+    parts = re.split(rf"({_LINE_BREAK})", block)
+    lines = list(zip(parts[::2], [*parts[1::2], ""]))
+    first = next(i for i, (line, _) in enumerate(lines) if line.strip() and not line.lstrip().startswith("#"))
+    header = lines[first][0].strip()
+    keep_header = header.startswith("[") and header.endswith("]") and header[1:-1].strip().upper() == "SEARCH_TOPICS"
+    retained = "".join(
+        line + ending for i, (line, ending) in enumerate(lines)
+        if line.lstrip().startswith("#") or (i == first and keep_header)
+    )
+
+    # A later topic with the same name hash still needs its original ID for collection history and queued runs.
+    base_id = "_".join(topic_id.split("_")[:2])
+    if any(other_index > index and other_id.startswith(base_id + "_") for other_id, other_index in topic_blocks.items()):
+        newline = next((ending for _, ending in lines if ending), "\n")
+        if retained and not retained.endswith(("\r", "\n")):
+            retained += newline
+        retained += f"# TrendRadar reserved search topic ID: {topic_id}{newline}"
+
+    if retained:
+        blocks[index] = retained if block.endswith(("\r", "\n")) else retained.rstrip("\r\n")
+    elif index:
+        final_newline = parts[-2] if index == len(blocks) - 1 and not parts[-1] else ""
+        del blocks[index - 1:index + 1]
+        if final_newline:
+            blocks.append(final_newline)
+    else:
+        del blocks[:2]
     return bom + "".join(blocks)
 
 

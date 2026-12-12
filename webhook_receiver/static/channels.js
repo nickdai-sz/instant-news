@@ -1,10 +1,12 @@
 import { mountCombobox, mountSelect } from '/channel-controls.min.js';
+import { mountPagination } from '/pagination.js';
 
 const THEME_KEY = 'trendradar-theme';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const channelApi = '/api/v1/channels';
 const collectionApi = '/api/v1/collection';
 const runApi = `${collectionApi}/run`;
+const CHANNELS_PER_PAGE = 20;
 
 const table = document.querySelector('#channels');
 const tableEmpty = document.querySelector('#table-empty');
@@ -85,6 +87,7 @@ const saveVisitLimit = document.querySelector('#save-visit-limit');
 const deleteDialog = document.querySelector('#delete-dialog');
 const deleteTitle = document.querySelector('#delete-dialog-title');
 const deleteDesc = document.querySelector('#delete-dialog-desc');
+const deleteError = document.querySelector('#delete-error');
 const cancelDeleteBtn = document.querySelector('#cancel-delete');
 const confirmDeleteBtn = document.querySelector('#confirm-delete');
 
@@ -99,6 +102,7 @@ const channelKinds = {
 };
 
 let allItems = [];
+let channelPage = 1;
 let searchCatalogReady = false;
 let stateFilter = 'all';
 let kindFilter = 'all';
@@ -117,6 +121,11 @@ const manualSubmitting = new Set();
 let manualSubmission = Promise.resolve();
 let manualPoll = 0;
 let manualPollVersion = 0;
+const renderChannelPagination = mountPagination(document.querySelector('#channel-pager'), page => {
+  if (busy) return;
+  channelPage = page;
+  renderTable();
+});
 
 const kindChoices = Object.entries(channelKinds).map(([value, label]) => ({value, label}));
 const frequencyPresets = [
@@ -137,8 +146,7 @@ const kindSelect = mountSelect(document.querySelector('#kind-select'), {
   value: kindFilter,
   onValueChange(value) {
     kindFilter = value;
-    syncFilterControls();
-    renderTable();
+    refreshFilteredTable();
   },
 });
 const channelKind = mountSelect(document.querySelector('#channel-kind-control'), {
@@ -448,7 +456,11 @@ function filteredItems() {
 }
 
 function renderTable() {
-  const visible = filteredItems();
+  const matches = filteredItems();
+  const pages = Math.max(1, Math.ceil(matches.length / CHANNELS_PER_PAGE));
+  channelPage = Math.min(channelPage, pages);
+  const offset = (channelPage - 1) * CHANNELS_PER_PAGE;
+  const visible = matches.slice(offset, offset + CHANNELS_PER_PAGE);
   const isFiltered = stateFilter !== 'all' || kindFilter !== 'all' || searchTerm.length > 0;
   const rows = document.createDocumentFragment();
 
@@ -564,6 +576,15 @@ function renderTable() {
     collect.dataset.channelName = item.name;
     collect.addEventListener('click', () => startManualCollection(item.kind, item.id));
     actions.append(collect);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ui-btn';
+    remove.dataset.variant = 'destructive-ghost';
+    remove.dataset.size = 'sm';
+    remove.textContent = '删除';
+    remove.setAttribute('aria-label', `删除 ${item.name}`);
+    remove.addEventListener('click', () => openDeleteDialog(item));
+    actions.append(remove);
     rows.append(row);
     if (item.kind === 'search') {
       const globalControl = document.createElement('span');
@@ -590,22 +611,12 @@ function renderTable() {
       editChannel(path, 'PATCH', {enabled: !item.enabled}, `已${nextLabel}「${item.name}」`);
     });
     switchCell.append(toggle);
-
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'ui-btn';
-    remove.dataset.variant = 'destructive-ghost';
-    remove.dataset.size = 'sm';
-    remove.textContent = '删除';
-    remove.setAttribute('aria-label', `删除 ${item.name}`);
-    remove.addEventListener('click', () => openDeleteDialog(item));
-    actions.append(remove);
   }
 
   table.replaceChildren(rows);
   syncManualControls();
 
-  const showEmpty = visible.length === 0;
+  const showEmpty = matches.length === 0;
   tableEmpty.hidden = !showEmpty;
   if (showEmpty) {
     tableEmptyTitle.textContent = allItems.length === 0 ? '暂无采集渠道' : '没有匹配的渠道';
@@ -616,14 +627,19 @@ function renderTable() {
   }
 
   const enabledCount = allItems.filter(item => item.enabled).length;
-  channelStatus.textContent = isFiltered
-    ? `显示 ${visible.length} / ${allItems.length} 个渠道（${enabledCount} 个已启用）`
-    : `共 ${allItems.length} 个渠道，${enabledCount} 个已启用`;
+  if (pages > 1) {
+    channelStatus.textContent = `显示第 ${offset + 1}–${offset + visible.length} 个，共 ${matches.length} 个渠道`;
+  } else {
+    channelStatus.textContent = isFiltered
+      ? `显示 ${matches.length} / ${allItems.length} 个渠道（${enabledCount} 个已启用）`
+      : `共 ${allItems.length} 个渠道，${enabledCount} 个已启用`;
+  }
   channelStatus.removeAttribute('data-error');
+  renderChannelPagination(channelPage, pages, !showEmpty);
   footerResetBtn.hidden = !isFiltered;
 }
 
-async function fetchCatalog() {
+async function fetchCatalog(revealId) {
   const [{items}, settings] = await Promise.all([
     requestJson(),
     requestJson(collectionApi).catch(() => null),
@@ -637,6 +653,10 @@ async function fetchCatalog() {
       ...topic, kind: 'search', category: '搜索主题', enabled: settings.search_enabled,
     })),
   ];
+  if (revealId) {
+    const index = filteredItems().findIndex(item => item.id === revealId);
+    channelPage = index < 0 ? 1 : Math.floor(index / CHANNELS_PER_PAGE) + 1;
+  }
   syncFilterControls();
   renderTable();
 }
@@ -667,11 +687,16 @@ async function editChannel(path, method, data, message) {
   setBusy(true);
   showFormError();
   showPageError();
+  if (method === 'DELETE') deleteError.hidden = true;
+  let changedItem;
   try {
-    await requestJson(path, method, data);
+    changedItem = (await requestJson(path, method, data)).item;
   } catch (error) {
     if (method === 'POST') {
       showFormError(error.message);
+    } else if (method === 'DELETE') {
+      deleteError.textContent = error.message;
+      deleteError.hidden = false;
     } else {
       showPageError(error.message);
       showToast(error.message, 'destructive');
@@ -692,7 +717,7 @@ async function editChannel(path, method, data, message) {
   }
   showToast(message);
   try {
-    await fetchCatalog();
+    await fetchCatalog(method === 'POST' ? changedItem?.id : undefined);
   } catch {
     showPageError(`${message}，请重新加载页面查看最新清单。`);
   } finally {
@@ -883,9 +908,14 @@ async function submitFrequency(event) {
 }
 
 function openDeleteDialog(item) {
+  if (busy) return;
   pendingDelete = item;
   deleteTitle.textContent = `删除「${item.name}」？`;
-  deleteDesc.textContent = '删除后将从渠道清单移除该来源，下一轮采集不再抓取。此操作无法撤销。';
+  deleteDesc.textContent = item.kind === 'search'
+    ? '删除后，后续采集将跳过此搜索主题。已采集的内容会保留。'
+    : '删除后将从渠道清单移除该来源，下一轮采集不再抓取。此操作无法撤销。';
+  confirmDeleteBtn.textContent = item.kind === 'search' ? '删除搜索主题' : '删除渠道';
+  deleteError.hidden = true;
   deleteDialog.showModal();
   cancelDeleteBtn.focus();
 }
@@ -895,6 +925,11 @@ function resetFilters() {
   kindFilter = 'all';
   searchTerm = '';
   searchInput.value = '';
+  refreshFilteredTable();
+}
+
+function refreshFilteredTable() {
+  channelPage = 1;
   syncFilterControls();
   renderTable();
 }
@@ -903,8 +938,7 @@ function resetFilters() {
 for (const tab of statusTabs) {
   tab.addEventListener('click', () => {
     stateFilter = tab.dataset.state;
-    syncFilterControls();
-    renderTable();
+    refreshFilteredTable();
   });
 }
 
@@ -912,23 +946,20 @@ for (const [mode, card] of Object.entries(modeCards)) {
   card.addEventListener('click', () => {
     stateFilter = 'all';
     kindFilter = mode;
-    syncFilterControls();
-    renderTable();
+    refreshFilteredTable();
   });
 }
 
 // Search
 searchInput.addEventListener('input', () => {
   searchTerm = searchInput.value.trim();
-  syncFilterControls();
-  renderTable();
+  refreshFilteredTable();
 });
 
 clearSearchBtn.addEventListener('click', () => {
   searchInput.value = '';
   searchTerm = '';
-  syncFilterControls();
-  renderTable();
+  refreshFilteredTable();
   searchInput.focus();
 });
 
@@ -1008,7 +1039,8 @@ deleteDialog.addEventListener('click', event => {
 confirmDeleteBtn.addEventListener('click', () => {
   if (!pendingDelete) return;
   const item = pendingDelete;
-  const path = `${channelApi}/${encodeURIComponent(item.id)}`;
+  const api = item.kind === 'search' ? `${collectionApi}/search-topics` : channelApi;
+  const path = `${api}/${encodeURIComponent(item.id)}`;
   editChannel(path, 'DELETE', undefined, `已删除「${item.name}」`);
 });
 
@@ -1024,8 +1056,7 @@ document.addEventListener('keydown', event => {
     if (searchInput.value) {
       searchInput.value = '';
       searchTerm = '';
-      syncFilterControls();
-      renderTable();
+      refreshFilteredTable();
     } else {
       searchInput.blur();
     }

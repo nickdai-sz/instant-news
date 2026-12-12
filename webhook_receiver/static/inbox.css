@@ -1012,6 +1012,10 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
   color: var(--muted-foreground);
 }
 
+.table-footer .ui-pagination {
+  margin-top: 0;
+}
+
 /* Delivery Accordion List (shadcn/ui) */
 .record-list {
   display: grid;
@@ -1320,6 +1324,7 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
 /* Pagination (shadcn/ui) */
 .ui-pagination {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.25rem;
@@ -1328,7 +1333,9 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
 
 .ui-page-pages {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 0.25rem;
 }
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from trendradar.channels import change_channel, load_channels
 from trendradar.crawler.search.query_parser import load_search_queries
-from webhook_receiver.collection import add_search_topic, change_settings, read_settings
+from webhook_receiver.collection import add_search_topic, change_settings, delete_search_topic, read_settings
 
 
 class CollectionSettingsTests(unittest.TestCase):
@@ -44,6 +44,32 @@ class CollectionSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_search_topic(self.config, {"kind": "search", "name": "Another", "queries": ["@frequency:1h"]})
         self.assertEqual(self.queries.read_text(), original)
+
+    def test_delete_search_topic_preserves_section_and_duplicate_id(self):
+        prefix = "\ufeff[GLOBAL_FILTER]\r\n!广告\r\n-site:example.org\r\n\r\n[SEARCH_TOPICS]\r\n# 搜索任务\r\n"
+        remaining = "[Policy]\r\nsecond query\r\n@frequency:6h\r\n"
+        self.queries.write_bytes((prefix + "[Policy]\r\nfirst query\r\n@max_visits:4\r\n\r\n" + remaining).encode())
+        original = read_settings(self.config)["search_topics"]
+        original_config = self.config.read_bytes()
+
+        delete_search_topic(self.config, original[0]["id"])
+
+        updated = self.queries.read_bytes()
+        self.assertTrue(updated.startswith(prefix.encode()))
+        self.assertTrue(updated.endswith(remaining.encode()))
+        self.assertNotIn(b"first query", updated)
+        self.assertNotIn(b"@max_visits:4", updated)
+        self.assertEqual(read_settings(self.config)["search_topics"], original[1:])
+        topics, words, sites = load_search_queries(str(self.queries))
+        self.assertEqual([topic.queries for topic in topics], [["second query"]])
+        self.assertEqual((words, sites), (["广告"], ["example.org"]))
+        self.assertEqual(self.config.read_bytes(), original_config)
+
+        with self.assertRaises(KeyError):
+            delete_search_topic(self.config, original[0]["id"])
+        self.assertEqual(self.queries.read_bytes(), updated)
+        delete_search_topic(self.config, original[1]["id"])
+        self.assertEqual(read_settings(self.config)["search_topics"], [])
 
     def test_adds_frequency_to_legacy_config(self):
         for text in ("﻿# 旧配置\r\nweb_search: {}\r\n", "collection:\nweb_search: {}\n", "{web_search: {}}\n"):

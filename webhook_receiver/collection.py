@@ -16,6 +16,7 @@ from trendradar.core.visit_budget import load_visit_stats, validate_max_visits
 from trendradar.crawler.search.query_parser import (
     append_search_topic,
     parse_search_queries_content,
+    remove_search_topic,
     resolve_search_queries_path,
     update_search_topic_frequency,
     update_search_topic_max_visits,
@@ -101,6 +102,15 @@ def add_search_topic(config: Path, payload: dict) -> dict:
         updated, topic = append_search_topic(content, name.strip(), [query.strip() for query in queries], frequency, max_visits)
         replace_config_text(path, updated)
     return {"id": topic.id, "name": topic.name, "frequency": topic.frequency, "max_visits": topic.max_visits}
+
+
+def delete_search_topic(config: Path, topic_id: str) -> None:
+    with _CONFIG_LOCK:
+        search = _search_config(yaml.safe_load(config.read_bytes()))
+        path = resolve_search_queries_path(search["QUERIES_FILE"]).resolve()
+        content = path.read_bytes().decode("utf-8")
+        updated = remove_search_topic(content, topic_id)
+        replace_config_text(path, updated)
 
 
 def _mapping_value(mapping: MappingNode, key: str):

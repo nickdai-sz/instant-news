@@ -211,6 +211,17 @@
       </div>
       <div class="table-footer">
         <span id="status" role="status" aria-live="polite">正在读取渠道…</span>
+        <nav id="channel-pager" class="ui-pagination" aria-label="渠道分页" hidden>
+          <button type="button" class="ui-btn" data-variant="ghost" data-size="sm" data-page-previous>
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+            <span>上一页</span>
+          </button>
+          <div class="ui-page-pages"></div>
+          <button type="button" class="ui-btn" data-variant="ghost" data-size="sm" data-page-next>
+            <span>下一页</span>
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </nav>
         <button type="button" class="ui-btn" data-variant="ghost" data-size="xs" id="footer-reset" hidden>重置筛选</button>
       </div>
     </section>
@@ -349,6 +360,7 @@
         <div class="ui-dialog-title-group">
           <h2 class="ui-dialog-title" id="delete-dialog-title">确认删除渠道？</h2>
           <p class="ui-dialog-description" id="delete-dialog-desc"></p>
+          <p class="ui-alert" id="delete-error" data-variant="destructive" role="alert" hidden></p>
         </div>
       </div>
       <div class="ui-dialog-footer">

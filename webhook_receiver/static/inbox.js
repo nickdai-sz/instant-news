@@ -1,3 +1,5 @@
+import { mountPagination } from '/pagination.js';
+
 const THEME_KEY = 'trendradar-theme';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -15,10 +17,6 @@ const records = document.querySelector('#records');
 const empty = document.querySelector('#empty');
 const emptyTitle = document.querySelector('#empty-title');
 const emptyDesc = document.querySelector('#empty-desc');
-const pager = document.querySelector('#pager');
-const previous = document.querySelector('#previous');
-const next = document.querySelector('#next');
-const pageNumbers = document.querySelector('#page-numbers');
 const template = document.querySelector('#record-template');
 const toastViewport = document.querySelector('#toast-viewport');
 const themeToggle = document.querySelector('#theme-toggle');
@@ -54,9 +52,8 @@ const sectionMethods = new Map([
 ]);
 
 let query = '';
-let page = 1;
-let totalPages = 1;
 let request;
+const renderPagination = mountPagination(document.querySelector('#pager'), loadResults);
 
 function applyTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
@@ -423,49 +420,6 @@ function updateToggleAllLabel() {
   toggleAllBtn.textContent = allOpen ? '全部折叠' : '全部展开';
 }
 
-function buildPageList(current, total) {
-  if (total <= 7) return Array.from({length: total}, (_, i) => i + 1);
-  const pages = new Set([1, total, current - 1, current, current + 1].filter(n => n >= 1 && n <= total));
-  const sorted = Array.from(pages).sort((a, b) => a - b);
-  const result = [];
-  for (let i = 0; i < sorted.length; i++) {
-    if (i > 0 && sorted[i] - sorted[i - 1] > 1) result.push('ellipsis');
-    result.push(sorted[i]);
-  }
-  return result;
-}
-
-function renderPagination(current, total) {
-  pager.hidden = total <= 1;
-  previous.disabled = current <= 1;
-  next.disabled = current >= total;
-  const fragment = document.createDocumentFragment();
-  for (const entry of buildPageList(current, total)) {
-    if (entry === 'ellipsis') {
-      const span = document.createElement('span');
-      span.className = 'ui-page-ellipsis';
-      span.textContent = '…';
-      span.setAttribute('aria-hidden', 'true');
-      fragment.append(span);
-      continue;
-    }
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'ui-btn ui-page-btn';
-    button.dataset.variant = entry === current ? 'outline' : 'ghost';
-    button.dataset.size = 'icon';
-    button.textContent = String(entry);
-    button.setAttribute('aria-label', `第 ${entry} 页`);
-    if (entry === current) {
-      button.setAttribute('aria-current', 'page');
-    } else {
-      button.addEventListener('click', () => loadResults(entry));
-    }
-    fragment.append(button);
-  }
-  pageNumbers.replaceChildren(fragment);
-}
-
 function renderSkeleton() {
   const fragment = document.createDocumentFragment();
   for (let i = 0; i < 4; i++) {
@@ -489,15 +443,13 @@ function syncSearchDecorations() {
 }
 
 function renderResults(data, term) {
-  page = data.page;
-  totalPages = data.pages;
-  const openIds = new Set(Array.from(records.querySelectorAll('details[open]'), item => item.dataset.id));
+  const openIds = new Set(Array.from(records.querySelectorAll('details.record-card[open]'), item => item.dataset.id));
   const fragment = document.createDocumentFragment();
 
-  data.items.forEach((item, index) => {
+  data.items.forEach(item => {
     const record = template.content.firstElementChild.cloneNode(true);
     record.dataset.id = String(item.id);
-    record.open = openIds.size ? openIds.has(String(item.id)) : index === 0 && page === 1;
+    record.open = openIds.has(String(item.id));
     record.querySelector('.record-title').textContent = item.title;
     renderContent(record, item);
     const date = new Date(item.received_at);
@@ -524,7 +476,7 @@ function renderResults(data, term) {
     resetSearch.hidden = !term;
   }
 
-  renderPagination(page, totalPages);
+  renderPagination(data.page, data.pages, data.total > 0);
   updateToggleAllLabel();
 }
 
@@ -555,6 +507,7 @@ async function loadResults(targetPage) {
     statusEl.textContent = '读取失败，请点击「刷新记录」重试。';
     statusEl.setAttribute('data-error', '');
     showToast('推送记录读取失败', 'destructive');
+    renderPagination(1, 1, false);
     updateToggleAllLabel();
   } finally {
     if (request === controller) {
@@ -568,8 +521,7 @@ async function loadResults(targetPage) {
 form.addEventListener('submit', event => {
   event.preventDefault();
   query = keyword.value.trim();
-  page = 1;
-  loadResults(page);
+  loadResults(1);
 });
 
 keyword.addEventListener('input', syncSearchDecorations);
@@ -599,8 +551,6 @@ toggleAllBtn.addEventListener('click', () => {
 });
 
 refresh.addEventListener('click', () => loadResults(1));
-previous.addEventListener('click', () => loadResults(page - 1));
-next.addEventListener('click', () => loadResults(page + 1));
 
 document.addEventListener('keydown', event => {
   const tag = document.activeElement?.tagName;

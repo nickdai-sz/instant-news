@@ -39,6 +39,15 @@
       "article_timezone": "Europe/London",
       "summary_from_body": true,
       "max_items": 3
+    },
+    {
+      "name": "深圳证监局处罚决定书",
+      "kind": "website",
+      "max_visits": 100,
+      "url": "https://www.csrc.gov.cn/shenzhen/c104330/zfxxgk_zdgk.shtml?channelid=a3d847e5be4d40a5baaf387be4a56e9b",
+      "id": "website-e279f3741e1a5719",
+      "category": "未分类",
+      "homepage": "https://www.csrc.gov.cn/"
     }
   ]
 }
