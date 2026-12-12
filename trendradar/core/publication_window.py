@@ -20,6 +20,7 @@ class PublicationWindow:
     start: datetime
     end: datetime
     zone: tzinfo
+    date_only_by_calendar: bool = False
 
     @classmethod
     def recent(cls, days: int, now: datetime) -> "PublicationWindow":

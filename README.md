@@ -1382,21 +1382,23 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 右上角「立即采集全部」运行已启用的所有任务。点击渠道所在行「操作」栏的「立即采集」，只运行该渠道。单渠道采集期间还可点击其他渠道，后续任务会依次执行，按钮会显示「采集中」或「排队中」。手动采集复用正常的时效和收录规则，结果发到本机推送记录。运行日志位于收件箱数据库目录下的 `manual-collection.log`。
 
-Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接。未标明时区的时间戳默认使用全局 `app.timezone`，可通过 `article_timezone` 指定源站时区。需要限定文章路径或指定日期格式时，可以填写 `article_path`、`article_date_format`。如设置 `max_items`，它限制通过时效筛选后保留的条数。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
+Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序先在当前页读取标题、同站原文链接和公开发布时间，再按时间范围收录。列表日期缺失或无法验证时，按需打开详情页。未标明时区的时间戳默认使用全局 `app.timezone`，可通过 `article_timezone` 指定源站时区。可以用 `article_path` 限定文章路径，或用 `article_date_format` 指定日期格式。
 
-Agent Browser 从可访问详情页的文章正文区域或 `articleBody` 提取文本。RSS/Atom 使用订阅源提供的内容字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎实际返回的字段。
+需要限定网页结构时，可在渠道清单文件填写 `listing_scope_selector`、`listing_item_selector`、`listing_date_selector` 和 `next_page_selector`。日期选择器在单条文章的区域内查找公开发布时间。已确认列表及后续分页均按公开时间从新到旧排列时，可以设置 `listing_newest_first: true`。读到早于窗口起点的文章后，采集即可结束。顺序无法确认时，程序会查到末页或达到访问上限。每次翻页后核对新文章链接。无法确认分页控件时，可使用现有 AI 配置协助识别。访问受限、翻页失败或达到额度后，已取得的结果会保留，日志会标明采集不完整的原因。设置 `max_items` 时，该值限制通过时效筛选后保留的条数。
 
-临时导出指定网站最近几天的文章时，传入该网站的 HTTPS 发布列表。
+RSS/Atom 使用订阅源提供的文章字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎返回的字段。
+
+临时导出指定网站最近几天的文章列表时，传入该网站的 HTTPS 发布列表。
 
 ```bash
 python -m trendradar --collect-website 'https://example.org/news/' --days 3 > articles.json
 ```
 
-`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。命令使用 `ai` 配置的 LLM 判断哪些链接属于文章、如何翻页，以及标题、发布时间和正文位于哪些可见节点。模型处理网页结构，程序从原节点读取文字，并按时间范围筛选。列表混合其他链接时可用 `--article-path` 或 `--listing-selector` 限定栏目，也可以用 `--next-page-selector` 指定翻页控件。
+`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。URL 匹配现有网站渠道时，命令默认使用该渠道的列表规则，显式参数优先。可以用 `--article-path` 或 `--listing-selector` 限定栏目，用 `--listing-item-selector` 和 `--listing-date-selector` 指定列表条目及其日期位置，用 `--next-page-selector` 指定翻页控件。已验证列表按公开时间从新到旧排列时使用 `--listing-newest-first`。可用 `--no-listing-newest-first` 覆盖渠道的排序设置。
 
-可以通过 `--published-selector` 和 `--content-selector` 将日期、正文区域提供给模型。日期格式可用 `--article-date-format` 指定，例如 `%B %d, %Y`。网站没有标注时区时，可用 `--article-timezone` 指定源站时区。
+JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete` 标明是否完成指定时间范围，`listing_exhausted` 标明是否读到列表末页，`stop_reason` 记录停止原因。遇到访问额度、模型判断、翻页或发布时间核验问题时，命令保留已取得的文章，在 `errors` 中记录原因并以非零状态退出。
 
-JSON 包含标题、原文发布时间、链接、正文，以及识别到的作者和附件链接。`complete` 表示已读完识别到的分页和文书，且没有遇到采集错误。遇到模型判断、翻页、详情或必需字段读取失败时，命令保留已取得的文章，在 `errors` 中记录原因并以非零状态退出。每个发布栏目用自己的列表地址执行。
+需要导出正文及可识别的作者、附件时，添加 `--include-content`，并配置 AI 模型。`--published-selector` 和 `--content-selector` 用于指定详情页上的发布时间和正文位置，提供任一参数也会启用正文导出。可用 `--article-date-format` 指定站点日期格式，用 `--article-timezone` 指定源站时区。
 
 在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集设置」，可同时调整频率和时效。设置范围可选全局默认或单个渠道。也可点击渠道所在行的频率或「最近 N 天」打开同一弹窗。默认频率保存在 `config/config.yaml` 的 `collection.default_frequency`，RSS 和网站的覆盖值保存在 `config/channels.json` 的 `frequency`，搜索主题的覆盖值保存在对应任务的 `@frequency:6h`。
 
@@ -1406,7 +1408,7 @@ JSON 包含标题、原文发布时间、链接、正文，以及识别到的作
 
 每次手动或定时采集从零计数。Agent Browser 按打开列表、翻页和打开详情的操作计数，RSS 和联网搜索按程序向订阅源或搜索服务实际发起的 HTTP 请求计数。相关重试计入同一次上限。达到上限后结束当前渠道，保存已经取得的结果，并继续执行其他渠道。渠道清单显示最近一次的访问次数和上限，采集日志记录每次运行的统计。网站临时导出可通过 `--max-visits` 指定上限，JSON 的 `visit_stats` 记录本次用量。
 
-文章时效以正整数天数设置，全局默认 1 天，保存在 `collection.default_lookback_days`。在单个渠道的采集设置中，留空时继承全局时效。采集开始时固定时间窗口，起点为开始时刻往前推 N×24 小时。只有原始发布时间落在窗口内的文章才收录，起点和开始时刻都包含在窗口内。来源只给日期时，按来源时区该日零时计算并保留日期精度。RSS 和网站的覆盖值保存为 `lookback_days`，联网搜索主题的覆盖值保存为 `@lookback_days:1`。
+文章时效以正整数天数设置，全局默认 1 天，保存在 `collection.default_lookback_days`。在单个渠道的采集设置中，留空时继承全局时效。采集开始时固定时间窗口，起点为开始时刻往前推 N×24 小时。只有原始发布时间落在窗口内的文章才收录，起点和开始时刻都包含在窗口内。RSS 和联网搜索的日期值按来源时区该日零时计算。网页列表的日期值保留原始精度，涉及滚动窗口边界时会尝试核对具体时间。RSS 和网站的覆盖值保存为 `lookback_days`，联网搜索主题的覆盖值保存为 `@lookback_days:1`。
 
 DeepSeek 凭证可通过 `AI_API_KEY` 或 `ai.api_key_file` 配置。凭证文件使用 `0600` 权限，并保存在 Git 忽略的本地目录中。
 

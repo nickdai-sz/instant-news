@@ -40,6 +40,11 @@ class RSSFeedConfig:
     frequency: Optional[str] = None
     max_visits: Optional[int] = None
     lookback_days: Optional[int] = None
+    listing_item_selector: str = ""
+    listing_date_selector: str = ""
+    listing_newest_first: bool = False
+    listing_scope_selector: str = ""
+    next_page_selector: str = ""
 
     @property
     def uses_browser(self) -> bool:
@@ -64,6 +69,7 @@ class RSSFetcher:
         browser_config: Optional[Dict] = None,
         skip_before_date: Optional[date] = None,
         default_max_visits: int = DEFAULT_MAX_VISITS,
+        pagination_ai_config: Optional[Dict] = None,
     ):
         """
         初始化抓取器
@@ -94,6 +100,16 @@ class RSSFetcher:
         browser_config = browser_config or {}
         browser_feeds = [feed for feed in self.feeds if feed.uses_browser]
         browser_hosts = [host for feed in browser_feeds if (host := urlsplit(feed.url).hostname)]
+        pagination_decider = None
+        if browser_feeds and pagination_ai_config and pagination_ai_config.get("MODEL"):
+            from trendradar.ai.client import AIClient
+            from .archive_llm import choose_next
+
+            client = AIClient(pagination_ai_config)
+
+            def pagination_decider(page):
+                return choose_next(client, page)
+
         self.browser = AgentBrowser(
             binary=browser_config.get("binary", "agent-browser"),
             executable=browser_config.get("executable", ""),
@@ -102,6 +118,7 @@ class RSSFetcher:
             hosts=browser_hosts,
             default_timezone=self.timezone,
             skip_before_date=skip_before_date,
+            pagination_decider=pagination_decider,
         ) if browser_feeds else None
 
     def _create_session(self) -> requests.Session:
@@ -139,7 +156,7 @@ class RSSFetcher:
             window = PublicationWindow.recent(feed.lookback_days, now) if feed.lookback_days is not None else None
             with budget.activate():
                 if feed.uses_browser:
-                    parsed_items = self.browser.fetch(feed, window=window) if window else self.browser.fetch(feed)
+                    parsed_items = self.browser.fetch(feed, window=window, budget=budget)
                 else:
                     parsed_items = self._fetch_rss(feed)
                     if window:
@@ -157,7 +174,8 @@ class RSSFetcher:
                 for parsed in parsed_items
             ]
             print(f"[{mode}] {feed.name}: 获取 {len(items)} 条")
-            return items, budget.limit_message if budget.stopped else None
+            listing_error = self.browser.listing_error if feed.uses_browser else None
+            return items, listing_error or (budget.limit_message if budget.stopped else None)
         except (requests.RequestException, BrowserError, ValueError) as error:
             print(f"[{mode}] {feed.name}: {error}")
             return [], str(error)
@@ -224,7 +242,8 @@ class RSSFetcher:
             self.session.close()
 
         total_items = sum(len(items) for items in all_items.values())
-        print(f"[采集] 抓取完成: {len(all_items)} 个源成功, {len(failed_ids)} 个失败, 共 {total_items} 条")
+        successful = len(self.feeds) - len(failed_ids)
+        print(f"[采集] 抓取完成: {successful} 个源成功, {len(failed_ids)} 个未完整采集, 共 {total_items} 条")
 
         return RSSData(
             date=crawl_date,
@@ -295,6 +314,11 @@ class RSSFetcher:
                 max_visits=feed_config.get("max_visits"),
                 frequency=feed_config.get("frequency"),
                 lookback_days=feed_config.get("lookback_days"),
+                listing_item_selector=feed_config.get("listing_item_selector", ""),
+                listing_date_selector=feed_config.get("listing_date_selector", ""),
+                listing_newest_first=feed_config.get("listing_newest_first", False),
+                listing_scope_selector=feed_config.get("listing_scope_selector", ""),
+                next_page_selector=feed_config.get("next_page_selector", ""),
             )
             if feed.id and feed.url:
                 feeds.append(feed)

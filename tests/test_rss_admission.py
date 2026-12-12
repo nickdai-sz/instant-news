@@ -83,9 +83,9 @@ class PublicationDateTests(unittest.TestCase):
         article = """<article><h1>电网扩建</h1><div>发布日期：2026年12月7日</div>
             <p>本次公布的电网扩建计划具体说明了建设周期、覆盖范围、投资额以及接入可再生能源的规划安排。</p></article>"""
         listing = '<article><h2><a href="/releases/grid">电网扩建</a></h2></article>'
-        with patch.object(fetcher.browser, "_page", side_effect=[
-            (feed.url, listing), ("https://example.org/releases/grid", article),
-        ]), patch.object(fetcher.session, "get") as rss_request:
+        with patch.object(fetcher.browser, "_listing_page", return_value={"url": feed.url, "html": listing}), patch.object(
+            fetcher.browser, "_page", return_value=("https://example.org/releases/grid", article),
+        ), patch.object(fetcher.session, "get") as rss_request:
             items, error = fetcher.fetch_feed(feed)
         self.assertIsNone(error)
         self.assertEqual([(item.title, item.published_at) for item in items], [("电网扩建", "2026-12-07")])
@@ -136,11 +136,13 @@ class PublicationDateTests(unittest.TestCase):
             "us", "海外站", "https://example.org/news/", kind="website", article_timezone="America/Los_Angeles",
         )
         fetcher = RSSFetcher([default_feed, us_feed], timezone=ZONE.key)
-        with patch.object(fetcher.browser, "_page", side_effect=[
-            (default_feed.url, listing), ("https://example.org/news/item", naive_article),
-            (us_feed.url, listing), ("https://example.org/news/item", naive_article),
-            (default_feed.url, listing), ("https://example.org/news/item", utc_article),
-        ]):
+        with patch.object(fetcher.browser, "_listing_page", return_value={"url": default_feed.url, "html": listing}), patch.object(
+            fetcher.browser, "_page", side_effect=[
+                ("https://example.org/news/item", naive_article),
+                ("https://example.org/news/item", naive_article),
+                ("https://example.org/news/item", utc_article),
+            ],
+        ):
             cn_items, _ = fetcher.fetch_feed(default_feed)
             us_items, _ = fetcher.fetch_feed(us_feed)
             utc_items, _ = fetcher.fetch_feed(default_feed)
@@ -242,11 +244,13 @@ class PublicationDateTests(unittest.TestCase):
         feed = RSSFeedConfig("ndrc", "发改委", "https://example.org/tz/", kind="website", article_path=r"/tz/\d{6}/t\d{8}_\d+\.html")
         fetcher = RSSFetcher([feed], skip_before_date=date(2026, 12, 5))
         listing = '<a href="/tz/202608/t20260803_1.html">旧通知</a>'
-        with patch.object(fetcher.browser, "_page", return_value=(feed.url, listing)) as page_mock:
+        with patch.object(fetcher.browser, "_listing_page", return_value={"url": feed.url, "html": listing}), patch.object(
+            fetcher.browser, "_page",
+        ) as page_mock:
             items, error = fetcher.fetch_feed(feed)
         self.assertIsNone(error)
         self.assertEqual(items, [])
-        page_mock.assert_called_once()
+        page_mock.assert_not_called()
 
     def test_browser_handles_malformed_payloads_www_redirects_chinese_waf_and_retries(self):
         browser = AgentBrowser("agent-browser", hosts=["example.org"], interval=0)

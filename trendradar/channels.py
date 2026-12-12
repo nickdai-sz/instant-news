@@ -16,7 +16,11 @@ from trendradar.utils.config_file import replace_config_text
 CHANNEL_KINDS = {"hotlist", "rss", "website", "dataset"}
 PUBLIC_FIELDS = ("id", "name", "kind", "category", "homepage", "enabled")
 EDITABLE_KINDS = {"rss", "website"}
-WEBSITE_FIELDS = {"article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body"}
+WEBSITE_SELECTOR_FIELDS = {"listing_item_selector", "listing_date_selector", "listing_scope_selector", "next_page_selector"}
+WEBSITE_FIELDS = {
+    "article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body",
+    "listing_newest_first",
+} | WEBSITE_SELECTOR_FIELDS
 CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits", "frequency", "lookback_days"} | WEBSITE_FIELDS
 _WRITE_LOCK = Lock()
 
@@ -68,6 +72,10 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         if kind == "dataset" and channel.get("enabled", True):
             raise ValueError(f"结构化数据源尚未配置适配器：{channel_id}")
         if kind == "website":
+            if any(not isinstance(channel.get(field, ""), str) for field in WEBSITE_SELECTOR_FIELDS):
+                raise ValueError(f"网页渠道的列表选择器须为字符串：{channel_id}")
+            if not isinstance(channel.get("listing_newest_first", False), bool):
+                raise ValueError(f"网页渠道的列表排序须为 true 或 false：{channel_id}")
             path_pattern = channel.get("article_path", "")
             if not isinstance(path_pattern, str) or (path_pattern and not path_pattern.startswith("/")):
                 raise ValueError(f"文章路径规则须以 / 开头：{channel_id}")

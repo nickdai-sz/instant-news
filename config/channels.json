@@ -46,9 +46,38 @@
       "max_visits": 100,
       "url": "https://www.csrc.gov.cn/shenzhen/c104330/zfxxgk_zdgk.shtml?channelid=a3d847e5be4d40a5baaf387be4a56e9b",
       "id": "website-e279f3741e1a5719",
-      "category": "未分类",
-      "homepage": "https://www.csrc.gov.cn/",
+      "category": "证券监管",
+      "homepage": "https://www.csrc.gov.cn/shenzhen/c104330/zfxxgk_zdgk.shtml?channelid=a3d847e5be4d40a5baaf387be4a56e9b",
+      "lookback_days": 60,
+      "listing_item_selector": "#codeId_list table tbody tr",
+      "listing_date_selector": ".date",
+      "listing_newest_first": true
+    },
+    {
+      "id": "website-3e52c3e84ab73611",
+      "name": "上海证监局处罚决定书",
+      "kind": "website",
+      "category": "证券监管",
+      "homepage": "https://www.csrc.gov.cn/shanghai/c103874/zfxxgk_zdgk.shtml?channelid=c8318fc200764e38b30116c2d5f72b4b",
+      "url": "https://www.csrc.gov.cn/shanghai/c103874/zfxxgk_zdgk.shtml?channelid=c8318fc200764e38b30116c2d5f72b4b",
+      "listing_item_selector": "#codeId_list table tbody tr",
+      "listing_date_selector": ".date",
+      "listing_newest_first": true,
+      "max_visits": 100,
       "lookback_days": 60
+    },
+    {
+      "name": "山东证监局",
+      "kind": "website",
+      "listing_item_selector": "#codeId_list table tbody tr",
+      "listing_date_selector": ".date",
+      "listing_newest_first": true,
+      "max_visits": 100,
+      "lookback_days": 60,
+      "url": "https://www.csrc.gov.cn/shandong/c104218/zfxxgk_zdgk.shtml?channelid=f8979e6c0b544e1992fea51d3c8739e3",
+      "id": "website-5f9ca481708aa607",
+      "category": "未分类",
+      "homepage": "https://www.csrc.gov.cn/"
     }
   ]
 }

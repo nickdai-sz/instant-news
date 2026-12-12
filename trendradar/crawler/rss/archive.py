@@ -12,25 +12,8 @@ from trendradar.core.visit_budget import VisitBudget, VisitLimitReached
 
 from .archive_llm import choose_articles, choose_detail, choose_next
 from .archive_view import DETAIL_VIEW, LISTING_VIEW, READ_NODES
-from .browser import AgentBrowser, BrowserError, RestrictedPage, _same_site_host
+from .browser import AgentBrowser, BrowserError, RestrictedPage, _advance, _on_site, _pagination, _public_address
 from .website import _parse_date_candidate
-
-
-def _public_address(url: str):
-    try:
-        target = urlsplit(url)
-        _ = target.port
-    except ValueError:
-        return None
-    if target.scheme in {"https", "http"} and target.hostname and target.username is None:
-        return target
-    return None
-
-
-def _on_site(url: str, origin) -> bool:
-    target = _public_address(url)
-    return bool(target and target.scheme == "https" and _same_site_host(target.hostname, origin.hostname)
-                and (target.port or 443) == (origin.port or 443))
 
 
 def _read_site(browser, origin, script):
@@ -65,88 +48,6 @@ def _wait_for_listing(browser, origin, script, article_path, previous=None, *, u
         if time.monotonic() >= deadline:
             raise BrowserError(problem)
         time.sleep(0.4)
-
-
-def _visible_control(entries, identifier, *, input_control=False):
-    entry = entries.get(identifier) if type(identifier) is int else None
-    if entry is None or not entry["enabled"] or (entry["kind"] == "input") != input_control:
-        raise BrowserError("LLM 选择了不可用的分页控件")
-    return entry
-
-
-def _page_number(entries, identifier, *controls) -> int:
-    current = entries.get(identifier) if type(identifier) is int else None
-    if current and current["label"].isdecimal():
-        group = set(current["group"]).intersection(*(control["group"] for control in controls))
-        if group:
-            return int(current["label"]) + 1
-    raise BrowserError("LLM 无法从同一分页区域确认当前页码")
-
-
-def _jump_action(page, entries, action):
-    entry = _visible_control(entries, action["input"], input_control=True)
-    submit = _visible_control(entries, action["submit"])
-    current = action["current"]
-    number = _page_number(entries, current, entry, submit)
-    if "target" in action:
-        target = _visible_control(entries, action["target"])
-        if not target["label"].isdecimal() or int(target["label"]) != _page_number(entries, current, entry, submit, target):
-            raise BrowserError("LLM 未引用有效的下一页页码")
-        return entry, submit, number
-
-    limit = action["limit"]
-    if not isinstance(limit, dict) or type(limit.get("group")) is not int or type(limit.get("total")) is not int:
-        raise BrowserError("LLM 未引用有效的总页数")
-    group = next((group for group in page.get("groups", []) if group["id"] == limit["group"]), {})
-    shared = set(entry["group"]).intersection(submit["group"], entries[current]["group"])
-    quote = limit.get("text")
-    if limit["group"] not in shared or not isinstance(quote, str) or quote not in group.get("text", ""):
-        raise BrowserError("LLM 引用的总页数无法在分页区域中核对")
-    digits = re.findall(r"\d+", unicodedata.normalize("NFKC", quote))
-    if len(digits) != 1 or int(digits[0]) != limit["total"] or number - 1 > limit["total"]:
-        raise BrowserError("LLM 返回了不一致的分页总数")
-    return (entry, submit, number) if number <= limit["total"] else None
-
-
-def _pagination(page, action, explicit_next: bool):
-    entries = {entry["id"]: entry for entry in page["entries"]}
-    if explicit_next:
-        return next(((entry,) for entry in entries.values() if entry["selected"] and entry["enabled"]), None)
-    if action is None:
-        return None
-    if not isinstance(action, dict):
-        raise BrowserError("LLM 返回了无效的分页动作")
-    if action == {"uncertain": True}:
-        raise BrowserError("LLM 未能确定如何继续翻页")
-    if action.keys() in ({"control"}, {"control", "current"}):
-        control = _visible_control(entries, action["control"])
-        if control["label"].isdecimal() and int(control["label"]) != _page_number(entries, action.get("current"), control):
-            raise BrowserError("LLM 选择的页码并非紧接当前页")
-        return (control,)
-    if action.keys() in ({"input", "submit", "current", "limit"}, {"input", "submit", "current", "target"}):
-        return _jump_action(page, entries, action)
-    raise BrowserError("LLM 返回了无效的分页动作")
-
-
-def _advance(browser, origin, page_url, action):
-    if len(action) == 3:
-        entry, submit, number = action
-        browser._pace_navigation(origin.hostname)
-        browser._run("fill", entry["selector"], str(number))
-        browser._run("click", submit["selector"])
-        return
-    control, = action
-    href = control["href"]
-    target = _public_address(href)
-    if target and target._replace(fragment="") != urlsplit(page_url)._replace(fragment=""):
-        if not _on_site(href, origin):
-            raise BrowserError("分页指向站点之外")
-        browser._navigate(href)
-        return
-    if not control["selector"] or (href and not target and not href.startswith("javascript:")):
-        raise BrowserError("分页控件不可直接访问")
-    browser._pace_navigation(origin.hostname)
-    browser._run("click", control["selector"])
 
 
 def _in_window(value: str, start: date, now: datetime) -> bool:

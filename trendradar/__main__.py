@@ -15,7 +15,6 @@ import webbrowser
 from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
 
 from trendradar.context import AppContext
 from trendradar import __version__
@@ -1108,6 +1107,11 @@ class NewsAnalyzer:
                     frequency=feed_config.get("frequency"),
                     max_visits=feed_config.get("max_visits"),
                     lookback_days=feed_config.get("lookback_days", default_lookback_days),
+                    listing_item_selector=feed_config.get("listing_item_selector", ""),
+                    listing_date_selector=feed_config.get("listing_date_selector", ""),
+                    listing_newest_first=feed_config.get("listing_newest_first", False),
+                    listing_scope_selector=feed_config.get("listing_scope_selector", ""),
+                    next_page_selector=feed_config.get("next_page_selector", ""),
                 )
                 if target_id and feed.id != target_id:
                     continue
@@ -1155,6 +1159,7 @@ class NewsAnalyzer:
                 require_publication_date=True,
                 browser_config=rss_config.get("BROWSER"),
                 default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
+                pagination_ai_config=self.ctx.config.get("AI"),
             )
 
             # 抓取数据
@@ -2091,34 +2096,123 @@ class NewsAnalyzer:
 
 
 def _export_website(args) -> int:
-    from trendradar.crawler.rss.archive import collect_archive
-    from trendradar.crawler.rss.browser import AgentBrowser
+    from datetime import UTC, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    from trendradar.core.publication_window import PublicationWindow
+    from trendradar.core.visit_budget import VisitLimitReached
+    from trendradar.crawler.rss import RSSFeedConfig
+    from trendradar.crawler.rss.archive_llm import choose_next
+    from trendradar.crawler.rss.browser import AgentBrowser, BrowserError, _public_address
+
+    def listing_identity(url):
+        parts = _public_address(url)
+        if parts and parts.scheme == "https":
+            return parts.hostname, parts.port or 443, parts.path or "/", parts.query
+        return None
+
+    listing_url = args.collect_website
+    identity = listing_identity(listing_url)
+    if identity is None:
+        raise ValueError("发布列表须使用 HTTPS 地址")
 
     with redirect_stdout(sys.stderr):
         from trendradar.ai.client import AIClient
 
         config = load_config()
-        client = AIClient(config["AI"])
-        if not client.model:
-            raise ValueError("网站采集须配置 AI 模型")
-        if client.model.startswith("deepseek/") and not client.extra_params.keys() & {"extra_body", "thinking", "reasoning_effort"}:
-            client.extra_params = {**client.extra_params, "extra_body": {"thinking": {"type": "disabled"}}}
-        settings = config["RSS"]["BROWSER"]
+        rss_config = config["RSS"]
+        profile = next((
+            channel for channel in rss_config.get("FEEDS", [])
+            if (channel.get("kind") == "website" or (not channel.get("kind") and channel.get("article_path")))
+            and listing_identity(channel.get("url", "")) == identity
+        ), {})
+
+        def option(field, flag=None, default=""):
+            explicit = getattr(args, flag or field, None)
+            return explicit if explicit is not None else profile.get(field, default)
+
         timezone = config.get("TIMEZONE", DEFAULT_TIMEZONE)
+        settings = rss_config["BROWSER"]
+        ai_config = config.get("AI", {})
+        client = AIClient(ai_config) if ai_config.get("MODEL") else None
+        if client and client.model.startswith("deepseek/") and not client.extra_params.keys() & {"extra_body", "thinking", "reasoning_effort"}:
+            client.extra_params = {**client.extra_params, "extra_body": {"thinking": {"type": "disabled"}}}
+
+        def decide_next(page):
+            return choose_next(client, page)
+
+        feed = RSSFeedConfig(
+            id=profile.get("id", ""),
+            name=profile.get("name") or identity[0],
+            url=listing_url,
+            kind="website",
+            article_path=option("article_path"),
+            article_date_format=option("article_date_format"),
+            article_timezone=option("article_timezone"),
+            listing_item_selector=option("listing_item_selector"),
+            listing_date_selector=option("listing_date_selector"),
+            listing_newest_first=option("listing_newest_first", default=False),
+            listing_scope_selector=option("listing_scope_selector", "listing_selector"),
+            next_page_selector=option("next_page_selector"),
+        )
+        include_content = args.include_content or args.published_selector is not None or args.content_selector is not None
+        if include_content and client is None:
+            raise ValueError("导出网站正文须配置 AI 模型")
+
+        zone = ZoneInfo(timezone)
+        now = datetime.now(zone)
+        if not 1 <= args.days <= now.date().toordinal():
+            raise ValueError("日期范围须为正整数天数，且起始日期有效")
+        start_date = now.date() - timedelta(days=args.days - 1)
+        window = PublicationWindow(
+            datetime.combine(start_date, time.min, zone).astimezone(UTC), now.astimezone(UTC), zone,
+            date_only_by_calendar=True,
+        )
+        maximum = option("max_visits", default=config["COLLECTION_MAX_VISITS"])
+        if maximum is None:
+            maximum = config["COLLECTION_MAX_VISITS"]
+        budget = VisitBudget(maximum)
         browser = AgentBrowser(
             binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
-            hosts=[urlsplit(args.collect_website).hostname], default_timezone=timezone,
+            hosts=[identity[0]], default_timezone=timezone,
+            pagination_decider=decide_next if client else None,
         )
-        budget = VisitBudget(args.max_visits if args.max_visits is not None else config["COLLECTION_MAX_VISITS"])
         with budget.activate():
-            result = collect_archive(
-                browser, args.collect_website, args.days, timezone, client=client, article_path=args.article_path or "",
-                listing_selector=args.listing_selector or "", next_selector=args.next_page_selector or "",
-                published_selector=args.published_selector or "", content_selector=args.content_selector or "",
-                article_date_format=args.article_date_format or "", article_timezone=args.article_timezone or "",
-                budget=budget,
-            )
+            if include_content:
+                from trendradar.crawler.rss.archive import collect_archive
+
+                result = collect_archive(
+                    browser, listing_url, args.days, timezone, client=client, article_path=feed.article_path,
+                    listing_selector=feed.listing_scope_selector or feed.listing_item_selector,
+                    next_selector=feed.next_page_selector, published_selector=args.published_selector or "",
+                    content_selector=args.content_selector or "", article_date_format=feed.article_date_format,
+                    article_timezone=feed.article_timezone, now=now, budget=budget,
+                )
+                result.setdefault("stop_reason", "end_of_listing" if result["listing_exhausted"] else "incomplete")
+            else:
+                try:
+                    try:
+                        articles = browser.fetch(feed, window=window, budget=budget)
+                        problem = browser.listing_error
+                    except (BrowserError, VisitLimitReached) as error:
+                        articles, problem = [], str(error)
+                finally:
+                    browser.close()
+                problem = problem or (budget.limit_message if budget.stopped else None)
+                result = {
+                    "listing_url": listing_url, "timezone": timezone,
+                    "start_date": start_date.isoformat(), "end_date": now.date().isoformat(),
+                    "pages_scanned": browser.listing_pages, "links_found": browser.listing_links,
+                    "listing_exhausted": browser.listing_exhausted,
+                    "stop_reason": browser.listing_stop_reason or ("incomplete" if problem else "end_of_listing"),
+                    "complete": not problem,
+                    "articles": [
+                        {"title": item.title, "url": item.url, "published_at": item.published_at}
+                        for item in articles
+                    ],
+                    "errors": [{"stage": "listing", "url": listing_url, "reason": problem}] if problem else [],
+                }
         result["visit_stats"] = budget.summary()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int(not result["complete"])
@@ -2155,9 +2249,16 @@ def main():
     parser.add_argument("--max-visits", type=int, metavar="N", help="本次网站导出的访问上限")
     parser.add_argument("--article-path", metavar="REGEX", help="网站采集的文章路径正则")
     parser.add_argument("--listing-selector", metavar="CSS", help="网站采集的列表区域 CSS 选择器")
+    parser.add_argument("--listing-item-selector", metavar="CSS", help="网站列表中单条文章的 CSS 选择器")
+    parser.add_argument("--listing-date-selector", metavar="CSS", help="单条文章公开发布时间的 CSS 选择器")
+    parser.add_argument(
+        "--listing-newest-first", action=argparse.BooleanOptionalAction, default=None,
+        help="声明列表按公开发布时间从新到旧排序",
+    )
     parser.add_argument("--next-page-selector", metavar="CSS", help="网站采集的下一页按钮 CSS 选择器")
-    parser.add_argument("--published-selector", metavar="CSS", help="网站采集的发布时间 CSS 选择器")
-    parser.add_argument("--content-selector", metavar="CSS", help="网站采集的文章正文 CSS 选择器")
+    parser.add_argument("--include-content", action="store_true", help="使用 AI 导出文章正文及可选作者和附件")
+    parser.add_argument("--published-selector", metavar="CSS", help="正文导出的详情页发布时间 CSS 选择器")
+    parser.add_argument("--content-selector", metavar="CSS", help="正文导出的详情页正文 CSS 选择器")
     parser.add_argument("--article-date-format", metavar="FORMAT", help="站点自定义发布时间格式")
     parser.add_argument("--article-timezone", metavar="ZONE", help="站点未标注偏移时使用的时区")
 
@@ -2171,8 +2272,9 @@ def main():
             raise SystemExit(_export_website(args))
         except (OSError, ValueError, KeyError) as error:
             parser.exit(1, f"网站采集失败：{error}\n")
-    if any(option is not None for option in (
+    if args.include_content or any(option is not None for option in (
         args.days, args.max_visits, args.article_path, args.listing_selector, args.next_page_selector,
+        args.listing_item_selector, args.listing_date_selector, args.listing_newest_first,
         args.published_selector, args.content_selector, args.article_date_format, args.article_timezone,
     )):
         parser.error("网站采集选项须与 --collect-website 一起使用")
