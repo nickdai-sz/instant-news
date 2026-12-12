@@ -23,6 +23,7 @@ from typing import List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
 from trendradar.core.collection_schedule import validate_frequency
+from trendradar.core.visit_budget import validate_max_visits
 from trendradar.crawler.search.base import SearchTopicConfig
 
 _SECTION_HEADERS = {"GLOBAL_FILTER", "SEARCH_TOPICS"}
@@ -183,10 +184,15 @@ def _parse_search_blocks(blocks):
         freshness_days: Optional[int] = None
         provider: Optional[str] = None
         frequency: Optional[str] = None
+        max_visits: Optional[int] = None
 
         for line in lines:
             if line.lower().startswith("@frequency:"):
                 frequency = validate_frequency(line.partition(":")[2].strip(), "联网搜索主题的 @frequency")
+                continue
+            if line.lower().startswith("@max_visits:"):
+                amount = line.partition(":")[2].strip()
+                max_visits = validate_max_visits(int(amount) if amount.isdecimal() else amount, "联网搜索主题访问上限")
                 continue
 
             provider_match = _PROVIDER_DIRECTIVE_RE.match(line)
@@ -237,6 +243,7 @@ def _parse_search_blocks(blocks):
                 freshness_days=freshness_days,
                 provider=provider,
                 frequency=frequency,
+                max_visits=max_visits,
             )
         )
 
@@ -247,6 +254,17 @@ def update_search_topic_frequency(content: str, topic_id: str, frequency: Option
     """Change only the frequency directive in the selected search topic."""
     if frequency is not None:
         validate_frequency(frequency, "采集频率")
+    return _update_search_directive(content, topic_id, "frequency", frequency)
+
+
+def update_search_topic_max_visits(content: str, topic_id: str, max_visits: Optional[int]) -> str:
+    if max_visits is not None:
+        validate_max_visits(max_visits)
+    return _update_search_directive(content, topic_id, "max_visits", max_visits)
+
+
+def _update_search_directive(content: str, topic_id: str, field: str, value: str | int | None) -> str:
+    directive = f"@{field}:"
     bom = "\ufeff" if content.startswith("\ufeff") else ""
     blocks = _BLOCK_SEPARATOR.split(content.removeprefix("\ufeff"))
     _, _, _, topic_blocks = _parse_search_blocks(blocks)
@@ -254,29 +272,31 @@ def update_search_topic_frequency(content: str, topic_id: str, frequency: Option
     block = blocks[index]
     lines = block.splitlines(keepends=True)
     directive_positions = [
-        position for position, line in enumerate(lines) if line.strip().lower().startswith("@frequency:")
+        position for position, line in enumerate(lines) if line.strip().lower().startswith(directive)
     ]
     if directive_positions:
-        if frequency is not None:
+        if value is not None:
             position = directive_positions.pop()
             line = lines[position]
             indent = line[:len(line) - len(line.lstrip(" \t"))]
             ending = line[len(line.rstrip("\r\n")):]
-            lines[position] = f"{indent}@frequency:{frequency}{ending}"
+            lines[position] = f"{indent}{directive}{value}{ending}"
         for position in reversed(directive_positions):
             del lines[position]
         blocks[index] = "".join(lines)
         if not block.endswith(("\n", "\r")):
             blocks[index] = blocks[index].rstrip("\r\n")
-    elif frequency is not None:
+    elif value is not None:
         match = re.search(_LINE_BREAK, block) or re.search(_LINE_BREAK, content)
         newline = match[0] if match else "\n"
         stripped = block.rstrip("\r\n")
-        blocks[index] = f"{stripped}{newline}@frequency:{frequency}{block[len(stripped):]}"
+        blocks[index] = f"{stripped}{newline}{directive}{value}{block[len(stripped):]}"
     return bom + "".join(blocks)
 
 
-def append_search_topic(content: str, name: str, queries: list[str], frequency: Optional[str]) -> tuple[str, SearchTopicConfig]:
+def append_search_topic(
+    content: str, name: str, queries: list[str], frequency: Optional[str], max_visits: Optional[int] = None,
+) -> tuple[str, SearchTopicConfig]:
     """Append a topic while preserving existing formatting and search rules."""
     if not name or name.upper() in _SECTION_HEADERS or any(char in name for char in "[]\r\n"):
         raise ValueError("请填写有效的搜索主题名称")
@@ -284,6 +304,8 @@ def append_search_topic(content: str, name: str, queries: list[str], frequency: 
         raise ValueError("请填写搜索词，每行一条")
     if frequency is not None:
         validate_frequency(frequency, "采集频率")
+    if max_visits is not None:
+        validate_max_visits(max_visits)
 
     base = content.removeprefix("\ufeff")
     existing, words, sites = parse_search_queries_content(base)
@@ -297,6 +319,8 @@ def append_search_topic(content: str, name: str, queries: list[str], frequency: 
     lines = [f"[{name}]", *dict.fromkeys(queries)]
     if frequency is not None:
         lines.append(f"@frequency:{frequency}")
+    if max_visits is not None:
+        lines.append(f"@max_visits:{max_visits}")
     block = newline.join(lines) + newline
     updated = prefix + block
     parsed, new_words, new_sites = parse_search_queries_content(updated)
@@ -306,6 +330,7 @@ def append_search_topic(content: str, name: str, queries: list[str], frequency: 
     if (
         len(parsed) != len(existing) + 1 or parsed[:-1] != existing or parsed[-1].name != name
         or parsed[-1].queries != list(dict.fromkeys(queries)) or parsed[-1].frequency != frequency
+        or parsed[-1].max_visits != max_visits
         or (new_words, new_sites) != (words, sites)
     ):
         raise ValueError("搜索词包含独立的配置指令，请每行填写一条搜索语句")

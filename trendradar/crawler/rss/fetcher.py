@@ -16,6 +16,7 @@ import requests
 
 from .parser import RSSParser
 from .browser import AgentBrowser, BrowserError
+from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, CountedSession, VisitBudget, validate_max_visits
 from trendradar.storage.base import RSSItem, RSSData
 from trendradar.utils.time import get_configured_time, DEFAULT_TIMEZONE
 
@@ -36,6 +37,7 @@ class RSSFeedConfig:
     summary_from_body: bool = False     # 发布页元描述是站点通用文案时，从正文提取摘要
     kind: str = ""
     frequency: Optional[str] = None
+    max_visits: Optional[int] = None
 
     @property
     def uses_browser(self) -> bool:
@@ -59,6 +61,7 @@ class RSSFetcher:
         require_publication_date: bool = False,
         browser_config: Optional[Dict] = None,
         skip_before_date: Optional[date] = None,
+        default_max_visits: int = DEFAULT_MAX_VISITS,
     ):
         """
         初始化抓取器
@@ -81,6 +84,8 @@ class RSSFetcher:
         self.timezone = timezone
         self.freshness_enabled = freshness_enabled
         self.default_max_age_days = default_max_age_days
+        self.default_max_visits = validate_max_visits(default_max_visits)
+        self.visit_stats: dict[tuple[str, str], dict] = {}
 
         self.parser = RSSParser(require_publication_date=require_publication_date)
         self.session = self._create_session()
@@ -99,7 +104,7 @@ class RSSFetcher:
 
     def _create_session(self) -> requests.Session:
         """创建请求会话"""
-        session = requests.Session()
+        session = CountedSession()
         session.headers.update({
             "User-Agent": "TrendRadar/2.0 RSS Reader (https://github.com/trendradar)",
             "Accept": "application/feed+json, application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
@@ -125,8 +130,11 @@ class RSSFetcher:
             (条目列表, 错误信息) 元组
         """
         mode = "Agent Browser" if feed.uses_browser else "RSS"
+        kind = "website" if feed.uses_browser else "rss"
+        budget = VisitBudget(feed.max_visits if feed.max_visits is not None else self.default_max_visits)
         try:
-            parsed_items = self.browser.fetch(feed) if feed.uses_browser else self._fetch_rss(feed)
+            with budget.activate():
+                parsed_items = self.browser.fetch(feed) if feed.uses_browser else self._fetch_rss(feed)
             if feed.max_items > 0:
                 parsed_items = parsed_items[:feed.max_items]
             crawl_time = get_configured_time(self.timezone).strftime("%H:%M")
@@ -140,10 +148,14 @@ class RSSFetcher:
                 for parsed in parsed_items
             ]
             print(f"[{mode}] {feed.name}: 获取 {len(items)} 条")
-            return items, None
+            return items, budget.limit_message if budget.stopped else None
         except (requests.RequestException, BrowserError, ValueError) as error:
             print(f"[{mode}] {feed.name}: {error}")
             return [], str(error)
+        finally:
+            self.visit_stats[(kind, feed.id)] = budget.summary()
+            status = f"，{budget.limit_message}" if budget.stopped else ""
+            print(f"[访问] {feed.name}: {budget.count}/{budget.limit}{status}")
 
     def _fetch_rss(self, feed):
         # 瞬时请求故障只额外尝试一次，不提前重试带 Retry-After 的响应。
@@ -171,6 +183,7 @@ class RSSFetcher:
         all_items: Dict[str, List[RSSItem]] = {}
         id_to_name: Dict[str, str] = {}
         failed_ids: List[str] = []
+        self.visit_stats.clear()
 
         # 使用配置的时区
         now = get_configured_time(self.timezone)
@@ -191,7 +204,7 @@ class RSSFetcher:
                 id_to_name[feed.id] = feed.name
                 if error:
                     failed_ids.append(feed.id)
-                else:
+                if items or not error:
                     all_items[feed.id] = items
         finally:
             if self.browser:
@@ -207,6 +220,7 @@ class RSSFetcher:
             items=all_items,
             id_to_name=id_to_name,
             failed_ids=failed_ids,
+            visit_stats=self.visit_stats.copy(),
         )
 
     @classmethod
@@ -266,6 +280,7 @@ class RSSFetcher:
                 listing_title_pattern=feed_config.get("listing_title_pattern", ""),
                 article_date_format=feed_config.get("article_date_format", ""),
                 summary_from_body=feed_config.get("summary_from_body", False),
+                max_visits=feed_config.get("max_visits"),
             )
             if feed.id and feed.url:
                 feeds.append(feed)
@@ -281,4 +296,5 @@ class RSSFetcher:
             default_max_age_days=default_max_age_days,
             require_publication_date=config.get("daily_admission", False),
             browser_config=config.get("browser"),
+            default_max_visits=config.get("default_max_visits", DEFAULT_MAX_VISITS),
         )

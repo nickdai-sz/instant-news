@@ -190,6 +190,7 @@
               <th scope="col">分类</th>
               <th scope="col">接入方式</th>
               <th scope="col">采集频率</th>
+              <th scope="col">访问次数</th>
               <th scope="col">状态</th>
               <th scope="col" class="col-center">启用</th>
               <th scope="col" class="col-center">操作</th>
@@ -258,6 +259,12 @@
           <textarea class="ui-input channel-queries" id="channel-queries" placeholder="每行填写一条搜索语句" rows="3"></textarea>
         </div>
 
+        <div class="ui-field">
+          <label class="ui-label" for="channel-max-visits">单次访问上限</label>
+          <input class="ui-input" id="channel-max-visits" name="max_visits" type="number" min="1" step="1"
+                 aria-describedby="channel-max-visits-hint" required>
+          <p class="ui-field-hint" id="channel-max-visits-hint">翻页和重试也占用访问次数。创建后可以修改。</p>
+        </div>
         <div class="ui-field" id="channel-frequency-field">
           <label class="ui-label" for="channel-frequency">采集频率</label>
           <div id="channel-frequency-control"></div>
@@ -308,6 +315,30 @@
       <div class="ui-dialog-footer">
         <button type="button" class="ui-btn" data-variant="outline" id="close-frequency-dialog">关闭</button>
         <button type="submit" class="ui-btn" id="save-frequency">保存频率</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="ui-dialog" data-size="sm" id="visit-limit-dialog" aria-labelledby="visit-limit-title">
+    <form class="ui-dialog-form" id="visit-limit-form">
+      <div class="ui-dialog-header">
+        <div class="ui-dialog-title-group">
+          <h2 class="ui-dialog-title" id="visit-limit-title">单次访问上限</h2>
+          <p class="ui-dialog-description" id="visit-limit-channel"></p>
+        </div>
+      </div>
+      <div class="ui-dialog-body">
+        <div class="ui-field">
+          <label class="ui-label" for="visit-limit-input">访问次数</label>
+          <input class="ui-input" id="visit-limit-input" type="number" min="1" step="1"
+                 aria-describedby="visit-limit-hint" required>
+          <p class="ui-field-hint" id="visit-limit-hint">达到上限后停止访问，保留已采集结果。</p>
+        </div>
+        <div class="ui-alert" id="visit-limit-error" data-variant="destructive" role="alert" hidden></div>
+      </div>
+      <div class="ui-dialog-footer">
+        <button type="button" class="ui-btn" data-variant="outline" id="cancel-visit-limit">取消</button>
+        <button type="submit" class="ui-btn" id="save-visit-limit">保存</button>
       </div>
     </form>
   </dialog>

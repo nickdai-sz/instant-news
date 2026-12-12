@@ -1386,9 +1386,25 @@ Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程�
 
 Agent Browser 从可访问详情页的文章正文区域或 `articleBody` 提取文本。RSS/Atom 使用订阅源提供的内容字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎实际返回的字段。
 
+临时导出指定网站最近几天的文章时，传入该网站的 HTTPS 发布列表。
+
+```bash
+python -m trendradar --collect-website 'https://example.org/news/' --days 3 > articles.json
+```
+
+`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。命令使用 `ai` 配置的 LLM 判断哪些链接属于文章、如何翻页，以及标题、发布时间和正文位于哪些可见节点。模型处理网页结构，程序从原节点读取文字，并按时间范围筛选。列表混合其他链接时可用 `--article-path` 或 `--listing-selector` 限定栏目，也可以用 `--next-page-selector` 指定翻页控件。
+
+可以通过 `--published-selector` 和 `--content-selector` 将日期、正文区域提供给模型。日期格式可用 `--article-date-format` 指定，例如 `%B %d, %Y`。网站没有标注时区时，可用 `--article-timezone` 指定源站时区。
+
+JSON 包含标题、原文发布时间、链接、正文，以及识别到的作者和附件链接。`complete` 表示已读完识别到的分页和文书，且没有遇到采集错误。遇到模型判断、翻页、详情或必需字段读取失败时，命令保留已取得的文章，在 `errors` 中记录原因并以非零状态退出。每个发布栏目用自己的列表地址执行。
+
 在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认或单个任务。也可以点击网站或搜索主题所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
 
 `daily` 表示按 `app.timezone` 每个自然日成功执行一次。可用值还包括 `always`（每次触发执行）及 `30m`、`6h`、`2d` 这样的时间间隔。间隔从上一次成功批次的开始时间算起。任务在下次采集程序启动且时间线允许时执行。本地数据目录的 `collection/` 保存运行记录，使用临时运行环境时须保留此目录才能跨次限频。
+
+新建渠道时，「单次访问上限」预填 100 次。可以在创建时修改，也可以通过渠道行的「访问次数」调整。新建渠道会保存当时选定的上限。已有渠道若未设置，使用 `collection.default_max_visits`。RSS 和网站的设置写入渠道清单的 `max_visits`，联网搜索写入对应主题的 `@max_visits:100`。
+
+每次手动或定时采集从零计数。Agent Browser 按打开列表、翻页和打开详情的操作计数，RSS 和联网搜索按程序向订阅源或搜索服务实际发起的 HTTP 请求计数。相关重试计入同一次上限。达到上限后结束当前渠道，保存已经取得的结果，并继续执行其他渠道。渠道清单显示最近一次的访问次数和上限，采集日志记录每次运行的统计。网站临时导出可通过 `--max-visits` 指定上限，JSON 的 `visit_stats` 记录本次用量。
 
 `rss.daily_admission` 启用后，采集器按上海时区的自然日筛选原站发布时间。仅提供日期的来源采用原站标示的日期，保留其日期精度。程序跳过旧文、未来时间和缺少原站发布日期的内容，再用 `config/frequency_words.txt` 初筛标题和摘要。DeepSeek 根据标题和摘要判定收录、排除或待复核，只有收录条目进入现有的 SQLite 和 Webhook 流程。模型判定和原因可在采集工作目录的 `output/article_admission.db` 查阅，模型调用失败或结果缺失的条目可在当天手动重跑时重新判断。
 

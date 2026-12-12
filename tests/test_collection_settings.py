@@ -73,6 +73,16 @@ class CollectionSettingsTests(unittest.TestCase):
         change_settings(self.config, {"topic_id": topics[1]["id"], "frequency": None})
         self.assertEqual(self.queries.read_bytes(), before.encode())
 
+    def test_new_search_topic_keeps_the_creation_limit_and_can_be_changed(self):
+        self.queries.write_text("")
+        topic = add_search_topic(self.config, {"kind": "search", "name": "Policy", "queries": ["query"]})
+        self.assertEqual(topic["max_visits"], 100)
+        change_settings(self.config, {"max_visits": 40})
+        self.assertEqual(read_settings(self.config)["search_topics"][0]["max_visits"], 100)
+        change_settings(self.config, {"topic_id": topic["id"], "max_visits": 4})
+        self.assertIn("@max_visits:4", self.queries.read_text())
+        self.assertEqual(read_settings(self.config)["search_topics"][0]["max_visits"], 4)
+
     def test_website_frequency_can_be_set_and_cleared_without_touching_rules(self):
         catalog = self.path / "channels.json"
         catalog.write_text('{"version": 1, "channels": []}')

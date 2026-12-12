@@ -78,6 +78,17 @@ class ChannelEditsTests(unittest.TestCase):
         change_channel(self.catalog, "delete", first["id"])
         self.assertEqual(change_channel(self.catalog, "add", payload=feed)["id"], first["id"])
 
+    def test_new_channel_saves_the_default_visit_limit_and_can_edit_it(self):
+        added = change_channel(self.catalog, "add", payload=self.rss)
+        self.assertEqual(added["max_visits"], 100)
+        before = self.catalog.read_bytes()
+        with self.assertRaises(ValueError):
+            change_channel(self.catalog, "max_visits", added["id"], {"max_visits": 0})
+        self.assertEqual(self.catalog.read_bytes(), before)
+        edited = change_channel(self.catalog, "max_visits", added["id"], {"max_visits": 8})
+        self.assertEqual(edited["max_visits"], 8)
+        self.assertEqual(load_channels(self.catalog)[0]["max_visits"], 8)
+
     def test_website_dashboard_rejects_legacy_channel_edits(self):
         rss = change_channel(self.catalog, "add", payload=self.rss)
         site = {"kind": "website", "name": "Site", "url": "https://example.org/news/"}

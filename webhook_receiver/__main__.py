@@ -314,7 +314,7 @@ class InboxHandler(BaseHTTPRequestHandler):
             return
         try:
             if payload is None:
-                result = read_settings(self.server.config)
+                result = read_settings(self.server.config, work_dir=self.server.manual_collection.work_dir)
             else:
                 change_settings(self.server.config, payload)
                 result = {"saved": True}
@@ -338,11 +338,13 @@ class InboxHandler(BaseHTTPRequestHandler):
             if payload is None:
                 return
             if operation == "edit":
-                operation = "frequency" if "frequency" in payload else "toggle"
+                operation = next((field for field in ("frequency", "max_visits") if field in payload), "toggle")
 
         try:
             from trendradar.channels import CatalogError, ChannelConflict, change_channel
-            from yaml import YAMLError
+            from trendradar.core.loader import load_collection_max_visits
+            from trendradar.core.visit_budget import DEFAULT_MAX_VISITS
+            from yaml import YAMLError, safe_load
         except ImportError:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法加载渠道配置，请检查项目环境"})
             return
@@ -352,8 +354,15 @@ class InboxHandler(BaseHTTPRequestHandler):
 
                 item = add_search_topic(self.server.config, payload)
             else:
+                default_max_visits = DEFAULT_MAX_VISITS
+                if operation == "add" and self.server.config.is_file():
+                    defaults = safe_load(self.server.config.read_bytes())
+                    if not isinstance(defaults, dict):
+                        raise ValueError("主配置须为 YAML 对象")
+                    default_max_visits = load_collection_max_visits(defaults)
                 item = change_channel(
                     self.server.channels, operation, channel_id, payload, allowed_kinds=SITE_CHANNEL_KINDS,
+                    default_max_visits=default_max_visits,
                 )
         except ChannelConflict as error:
             self._json(HTTPStatus.CONFLICT, {"error": str(error)})

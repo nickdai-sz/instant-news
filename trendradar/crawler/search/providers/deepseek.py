@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from trendradar.core.visit_budget import CountedSession, check_visit
+
 from trendradar.crawler.search.base import (
     BaseSearchProvider,
     FetchedPage,
@@ -141,7 +143,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
 
     def _create_session(self) -> requests.Session:
         """创建 HTTP 会话并按需配置代理"""
-        session = requests.Session()
+        session = CountedSession()
         session.headers.update(
             {
                 "Content-Type": "application/json",
@@ -279,6 +281,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
                 )
             except requests.Timeout:
                 if attempt < self.max_retries:
+                    check_visit()
                     wait_sec = float(2**attempt)
                     print(
                         f"[联网搜索] DeepSeek {action_label}超时（{self.timeout}秒），"
@@ -293,6 +296,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
                 )
             except requests.ConnectionError as e:
                 if attempt < self.max_retries:
+                    check_visit()
                     wait_sec = float(2**attempt)
                     print(
                         f"[联网搜索] 连接 DeepSeek 服务失败，"
@@ -334,6 +338,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
             # 可重试状态码：429 / 500 / 502 / 503 / 504
             if status in _RETRYABLE_STATUS_CODES:
                 if attempt < self.max_retries:
+                    check_visit()
                     retry_after = _parse_retry_after(response.headers.get("Retry-After"))
                     wait_sec = retry_after if retry_after is not None else float(2**attempt)
                     reason = "请求过于频繁（限流）" if status == 429 else f"服务暂时不可用（HTTP {status}）"

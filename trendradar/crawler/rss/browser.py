@@ -10,6 +10,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from trendradar.core.visit_budget import VisitLimitReached, check_visit, count_visit
+
 from .website import discover_article_urls, extract_url_date, parse_article_with_reason
 
 
@@ -100,6 +102,8 @@ class AgentBrowser:
             command.extend(("--executable-path", self.executable))
         if self.hosts:
             command.extend(("--allowed-domains", self.hosts))
+        if args[0] in {"open", "click"}:
+            count_visit()
         try:
             process = subprocess.run(
                 [*command, *args], env=self.env, capture_output=True, text=True,
@@ -121,11 +125,15 @@ class AgentBrowser:
             raise BrowserError(f"浏览器响应缺少数据（{args[0]}）")
         return output["data"]
 
-    def _open_once(self, url: str, host: str):
+    def _pace_navigation(self, host: str) -> None:
+        check_visit()
         delay = self.last_navigation.get(host, 0) + self.interval - time.monotonic()
         if delay > 0:
             time.sleep(delay)
         self.last_navigation[host] = time.monotonic()
+
+    def _open_once(self, url: str, host: str):
+        self._pace_navigation(host)
         self.started = True
         result = self._run("open", url)
         opened_url = result.get("url") if isinstance(result, dict) else None
@@ -134,9 +142,12 @@ class AgentBrowser:
         opened_host = _normalize_host(urlsplit(opened_url).hostname)
         if not _same_site_host(host, opened_host):
             raise RestrictedPage("跳转至其他域名，请核对渠道入口")
-        return self._snapshot(opened_host)
+        return opened_url
 
     def _page(self, url):
+        return self._navigate(url, reader=self._snapshot)
+
+    def _navigate(self, url, *, reader=None):
         if self.config is None:
             with tempfile.NamedTemporaryFile(mode="w", suffix=".json", prefix="trendradar-browser-", delete=False) as config:
                 config.write("{}")
@@ -146,36 +157,43 @@ class AgentBrowser:
             raise BrowserError("渠道地址缺少有效域名")
         for attempt in range(2):
             try:
-                return self._open_once(url, host)
+                opened_url = self._open_once(url, host)
+                return reader(_normalize_host(urlsplit(opened_url).hostname)) if reader else opened_url
             except BrowserError as error:
                 if attempt == 1 or not _is_transient_error(error):
                     raise
+                check_visit()
                 time.sleep(1)
 
     def _snapshot(self, host):
+        page = self._read_page(host, PAGE_SNAPSHOT, detect_challenge=True)
+        if not isinstance(page.get("html"), str):
+            raise BrowserError("无法读取渲染后的页面")
+        return page["url"], page["html"]
+
+    def _read_page(self, host: str, script: str, *, detect_challenge: bool = False) -> dict:
         try:
-            payload = self._run("eval", PAGE_SNAPSHOT)
+            payload = self._run("eval", script)
             raw = payload["result"] if isinstance(payload, dict) else None
             page = json.loads(raw)
             if not isinstance(page, dict):
                 raise ValueError("snapshot")
             page_url = page["url"]
-            html = page["html"]
-            if not isinstance(page_url, str) or not isinstance(html, str):
+            if not isinstance(page_url, str):
                 raise TypeError("snapshot")
-            raw_title = page.get("title")
-            title = raw_title.lower() if isinstance(raw_title, str) else ""
             status = int(page.get("status") or 0)
         except (KeyError, TypeError, ValueError) as error:
             raise BrowserError("无法读取渲染后的页面") from error
         final = urlsplit(page_url)
         if final.scheme != "https" or not _same_site_host(host, final.hostname):
             raise RestrictedPage("跳转至其他站点，请核对渠道入口")
-        if status in {401, 403, 407, 429, 451} or any(label in title for label in CHALLENGE_TITLE_LABELS):
+        raw_title = page.get("title")
+        title = raw_title.lower() if isinstance(raw_title, str) else ""
+        if status in {401, 403, 407, 429, 451} or (detect_challenge and any(label in title for label in CHALLENGE_TITLE_LABELS)):
             raise RestrictedPage(f"网站访问受限（HTTP {status}）" if status >= 400 else "网站要求完成验证")
         if status >= 400:
             raise BrowserError(f"HTTP {status}")
-        return page_url, html
+        return page
 
     def fetch(self, feed):
         listing, html = self._page(feed.url)
@@ -213,6 +231,10 @@ class AgentBrowser:
         for url in selected:
             try:
                 final, html = self._page(url)
+            except VisitLimitReached:
+                if not articles:
+                    raise
+                break
             except RestrictedPage:
                 if not articles:
                     raise

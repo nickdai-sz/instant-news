@@ -142,6 +142,7 @@ class RSSData:
     id_to_name: Dict[str, str] = field(default_factory=dict)   # ID到名称映射
     failed_ids: List[str] = field(default_factory=list)        # 失败的ID
     dedup_lookback_days: int = 0                             # 本轮增量检测向前查询的天数
+    visit_stats: dict[tuple[str, str], dict] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -279,6 +280,7 @@ class SearchData:
     id_to_query: Dict[str, str] = field(default_factory=dict)
     id_to_provider: Dict[str, str] = field(default_factory=dict)
     failed_ids: List[str] = field(default_factory=list)
+    visit_stats: dict[tuple[str, str], dict] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""

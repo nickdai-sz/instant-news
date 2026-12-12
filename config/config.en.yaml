@@ -46,6 +46,7 @@ schedule:
 collection:
   default_frequency: "daily"          # Shared by Agent Browser and web search, once per app.timezone day
                                       # Also accepts 30m, 6h, 2d, or always (every trigger)
+  default_max_visits: 100              # Default visit limit per run for new channels
 
 
 # ===============================================================

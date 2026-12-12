@@ -57,6 +57,7 @@ const rssMaxInput = document.querySelector('#channel-rss-max');
 const urlInput = document.querySelector('#channel-url');
 const articlePathInput = document.querySelector('#channel-article-path');
 const channelQueries = document.querySelector('#channel-queries');
+const channelMaxVisits = document.querySelector('#channel-max-visits');
 const channelFrequencyField = document.querySelector('#channel-frequency-field');
 const closeDialogBtn = document.querySelector('#close-channel-dialog');
 const cancelChannel = document.querySelector('#cancel-channel');
@@ -72,6 +73,14 @@ const frequencySearchStatus = document.querySelector('#frequency-search-status')
 const frequencyError = document.querySelector('#frequency-error');
 const closeFrequencyDialog = document.querySelector('#close-frequency-dialog');
 const saveFrequency = document.querySelector('#save-frequency');
+
+const visitLimitDialog = document.querySelector('#visit-limit-dialog');
+const visitLimitForm = document.querySelector('#visit-limit-form');
+const visitLimitInput = document.querySelector('#visit-limit-input');
+const visitLimitChannel = document.querySelector('#visit-limit-channel');
+const visitLimitError = document.querySelector('#visit-limit-error');
+const cancelVisitLimit = document.querySelector('#cancel-visit-limit');
+const saveVisitLimit = document.querySelector('#save-visit-limit');
 
 const deleteDialog = document.querySelector('#delete-dialog');
 const deleteTitle = document.querySelector('#delete-dialog-title');
@@ -99,6 +108,9 @@ let busy = false;
 let collectionSettings = null;
 let frequencyTasks = new Map();
 let selectedFrequencyTarget = '';
+let defaultMaxVisits = 100;
+let visitStats = {};
+let visitTarget = null;
 let manualJob = null;
 let manualQueue = [];
 const manualSubmitting = new Set();
@@ -272,6 +284,9 @@ function setBusy(value) {
   confirmDeleteBtn.disabled = value;
   closeFrequencyDialog.disabled = value;
   saveFrequency.disabled = value || !frequencyTasks.has(selectedFrequencyTarget);
+  visitLimitInput.disabled = value;
+  cancelVisitLimit.disabled = value;
+  saveVisitLimit.disabled = value;
   frequencyTarget.disabled = value || !frequencyTasks.size;
   frequencyValue.disabled = value || !frequencyTasks.size;
   frequencyCustom.disabled = value || frequencyValue.value !== 'custom';
@@ -322,7 +337,16 @@ async function pollManualJob() {
   try {
     const status = await requestJson(runApi);
     if (version !== manualPollVersion || manualSubmitting.size) return;
+    const finished = manualJob?.state === 'running'
+      && (manualJob.id !== status.job?.id || status.job?.state !== 'running');
     showManualStatus(status);
+    if (finished) {
+      const settings = await requestJson(collectionApi).catch(() => null);
+      if (settings) {
+        visitStats = settings.visit_stats ?? {};
+        renderTable();
+      }
+    }
   } catch {
     if (version !== manualPollVersion) return;
     if (manualJob?.state === 'running') collectionRunMessage.textContent = '暂时无法读取采集状态，正在重试';
@@ -355,10 +379,10 @@ function renderSkeleton() {
   for (let i = 0; i < 6; i++) {
     const row = document.createElement('tr');
     row.setAttribute('aria-hidden', 'true');
-    const widths = ['sk-w-40', 'sk-w-20', 'sk-w-24', 'sk-w-20', 'sk-w-16', 'sk-w-16', 'sk-w-16'];
+    const widths = ['sk-w-40', 'sk-w-20', 'sk-w-24', 'sk-w-20', 'sk-w-20', 'sk-w-16', 'sk-w-16', 'sk-w-16'];
     widths.forEach((cls, idx) => {
       const cell = row.insertCell();
-      if (idx >= 5) cell.className = 'col-center';
+      if (idx >= 6) cell.className = 'col-center';
       const bar = document.createElement('div');
       bar.className = `ui-skeleton sk-h-4 ${cls}`;
       cell.append(bar);
@@ -493,6 +517,26 @@ function renderTable() {
       frequencyCell.append(frequencyButton);
     }
 
+    const visitWrap = document.createElement('div');
+    visitWrap.className = 'channel-source';
+    const lastVisit = visitStats[`${item.kind}:${item.id}`];
+    const count = document.createElement('span');
+    count.className = 'channel-host';
+    count.textContent = lastVisit
+      ? `上次 ${lastVisit.visits}/${lastVisit.limit}${lastVisit.limit_reached ? ' · 已截断' : ''}`
+      : '暂无记录';
+    if (lastVisit) count.title = lastVisit.collected_at;
+    const visitButton = document.createElement('button');
+    visitButton.type = 'button';
+    visitButton.className = 'ui-btn';
+    visitButton.dataset.variant = 'outline';
+    visitButton.dataset.size = 'xs';
+    visitButton.textContent = `上限 ${item.max_visits ?? defaultMaxVisits}`;
+    visitButton.setAttribute('aria-label', `修改 ${item.name} 的访问上限`);
+    visitButton.addEventListener('click', () => openVisitLimit(item));
+    visitWrap.append(count, visitButton);
+    row.insertCell().append(visitWrap);
+
     // 状态
     const statusBadge = document.createElement('span');
     statusBadge.className = 'ui-badge';
@@ -585,6 +629,8 @@ async function fetchCatalog() {
     requestJson(collectionApi).catch(() => null),
   ]);
   searchCatalogReady = Array.isArray(settings?.search_topics);
+  defaultMaxVisits = settings?.default_max_visits ?? defaultMaxVisits;
+  visitStats = settings?.visit_stats ?? visitStats;
   allItems = [
     ...items.filter(item => item.kind === 'website' || item.kind === 'rss'),
     ...(settings?.search_topics ?? []).map(topic => ({
@@ -672,6 +718,44 @@ function updateChannelForm() {
   channelFrequency.disabled = kind === 'rss';
   nameInput.placeholder = {rss: '例如：机构公告订阅', website: '例如：国际能源署 IEA', search: '例如：储能政策'}[kind];
   showFormError();
+}
+
+function openVisitLimit(item) {
+  if (busy) return;
+  visitTarget = item;
+  visitLimitChannel.textContent = item.name;
+  visitLimitInput.value = String(item.max_visits ?? defaultMaxVisits);
+  visitLimitError.hidden = true;
+  visitLimitDialog.showModal();
+  visitLimitInput.focus();
+}
+
+async function submitVisitLimit(event) {
+  event.preventDefault();
+  if (busy || !visitTarget) return;
+  const item = visitTarget;
+  const max_visits = visitLimitInput.valueAsNumber;
+  if (!Number.isSafeInteger(max_visits) || max_visits < 1) {
+    visitLimitError.textContent = '访问上限须为正整数';
+    visitLimitError.hidden = false;
+    return;
+  }
+  const path = item.kind === 'search' ? collectionApi : `${channelApi}/${encodeURIComponent(item.id)}`;
+  const data = item.kind === 'search' ? {max_visits, topic_id: item.id} : {max_visits};
+  setBusy(true);
+  visitLimitError.hidden = true;
+  try {
+    await requestJson(path, 'PATCH', data);
+    item.max_visits = max_visits;
+    renderTable();
+    visitLimitDialog.close();
+    showToast(`已保存「${item.name}」的访问上限`);
+  } catch (error) {
+    visitLimitError.textContent = error.message;
+    visitLimitError.hidden = false;
+  } finally {
+    setBusy(false);
+  }
 }
 
 function frequencyLabel(value) {
@@ -860,11 +944,15 @@ frequencyDialog.addEventListener('cancel', event => { if (busy) event.preventDef
 frequencyDialog.addEventListener('click', event => {
   if (!busy && event.target === frequencyDialog) frequencyDialog.close();
 });
+visitLimitForm.addEventListener('submit', submitVisitLimit);
+cancelVisitLimit.addEventListener('click', () => visitLimitDialog.close());
+visitLimitDialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
 
 addChannel.addEventListener('click', () => {
   form.reset();
   channelKind.value = kindFilter === 'all' ? 'website' : kindFilter;
   channelFrequency.value = '';
+  channelMaxVisits.value = String(defaultMaxVisits);
   updateChannelForm();
   dialog.showModal();
   channelKind.focus();
@@ -882,7 +970,12 @@ form.addEventListener('submit', event => {
   const data = {
     name: nameInput.value.trim(),
     kind: channelKind.value,
+    max_visits: channelMaxVisits.valueAsNumber,
   };
+  if (!Number.isSafeInteger(data.max_visits) || data.max_visits < 1) {
+    showFormError('访问上限须为正整数');
+    return;
+  }
   if (data.kind === 'rss') {
     data.url = rssUrlInput.value.trim();
     if (rssMaxInput.value !== '') data.max_items = Number(rssMaxInput.value);
@@ -921,7 +1014,7 @@ confirmDeleteBtn.addEventListener('click', () => {
 
 // Global shortcuts
 document.addEventListener('keydown', event => {
-  if (dialog.open || deleteDialog.open || frequencyDialog.open) return;
+  if (dialog.open || deleteDialog.open || frequencyDialog.open || visitLimitDialog.open) return;
   const tag = document.activeElement?.tagName;
   if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
     event.preventDefault();

@@ -13,6 +13,7 @@ import yaml
 
 from .config import parse_multi_account_config, validate_paired_configs
 from .collection_schedule import validate_frequency
+from .visit_budget import DEFAULT_MAX_VISITS, validate_max_visits
 from trendradar.utils.time import DEFAULT_TIMEZONE
 
 
@@ -221,6 +222,13 @@ def load_collection_frequency(config_data: Dict) -> str:
     if not isinstance(collection, dict):
         raise ValueError("collection 须为配置对象")
     return validate_frequency(collection.get("default_frequency", "always"), "collection.default_frequency")
+
+
+def load_collection_max_visits(config_data: Dict) -> int:
+    collection = config_data.get("collection") or {}
+    if not isinstance(collection, dict):
+        raise ValueError("collection 须为配置对象")
+    return validate_max_visits(collection.get("default_max_visits", DEFAULT_MAX_VISITS), "collection.default_max_visits")
 
 
 def _load_web_search_config(config_data: Dict, ai_config: Optional[Dict] = None) -> Dict:
@@ -710,6 +718,7 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     # 统一调度配置
     config["SCHEDULE"] = _load_schedule_config(config_data)
     config["COLLECTION_FREQUENCY"] = load_collection_frequency(config_data)
+    config["COLLECTION_MAX_VISITS"] = load_collection_max_visits(config_data)
     config["_TIMELINE_DATA"] = _load_timeline_data(
         str(Path(config_path).parent) if config_path else "config"
     )

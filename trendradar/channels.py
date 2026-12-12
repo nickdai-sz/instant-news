@@ -9,13 +9,14 @@ from urllib.parse import SplitResult, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from trendradar.core.collection_schedule import validate_frequency
+from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, validate_max_visits
 from trendradar.utils.config_file import replace_config_text
 
 CHANNEL_KINDS = {"hotlist", "rss", "website", "dataset"}
 PUBLIC_FIELDS = ("id", "name", "kind", "category", "homepage", "enabled")
 EDITABLE_KINDS = {"rss", "website"}
 WEBSITE_FIELDS = {"article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body", "frequency"}
-CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days"} | WEBSITE_FIELDS
+CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits"} | WEBSITE_FIELDS
 _WRITE_LOCK = Lock()
 
 
@@ -51,6 +52,8 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         _check_url(channel["homepage"], channel_id)
         if kind in {"rss", "website"}:
             _check_url(channel.get("url"), channel_id)
+            if channel.get("max_visits") is not None:
+                validate_max_visits(channel["max_visits"], f"渠道 {channel_id} 的访问上限")
             max_items = channel.get("max_items")
             if "max_items" in channel and (type(max_items) is not int or max_items < 0):
                 raise ValueError(f"最大采集条数须为非负整数：{channel_id}")
@@ -107,12 +110,14 @@ def _public_channel(channel: dict) -> dict:
     public = {**{field: channel[field] for field in PUBLIC_FIELDS[:-1]}, "enabled": channel.get("enabled", True)}
     if channel["kind"] == "website":
         public["frequency"] = channel.get("frequency")
+    if channel["kind"] in EDITABLE_KINDS:
+        public["max_visits"] = channel.get("max_visits")
     return public
 
 
 def change_channel(
     path: Path, operation: str, channel_id: str = "", payload: dict | None = None,
-    *, allowed_kinds: set[str] | None = None,
+    *, allowed_kinds: set[str] | None = None, default_max_visits: int = DEFAULT_MAX_VISITS,
 ) -> dict:
     """Validate the complete catalog and replace it atomically after a local edit."""
     with _WRITE_LOCK:
@@ -134,6 +139,8 @@ def change_channel(
             if kind == "rss" and payload.keys() & WEBSITE_FIELDS:
                 raise ValueError("RSS 渠道使用订阅地址，网页提取规则仅适用于 Agent Browser")
             record = {key: value.strip() if isinstance(value, str) else value for key, value in payload.items()}
+            if record.get("max_visits") is None:
+                record["max_visits"] = validate_max_visits(default_max_visits)
             source = _check_url(record.get("url"), record.get("id", ""))
             if kind == "website" and source.scheme != "https":
                 raise ValueError("Agent Browser 发布列表须使用 HTTPS 地址")
@@ -172,6 +179,14 @@ def change_channel(
                     record.pop("frequency", None)
                 else:
                     record["frequency"] = validate_frequency(frequency, "采集频率")
+            elif operation == "max_visits":
+                if record["kind"] not in EDITABLE_KINDS or not isinstance(payload, dict) or set(payload) != {"max_visits"}:
+                    raise ValueError("请填写渠道访问上限")
+                max_visits = payload["max_visits"]
+                if max_visits is None:
+                    record.pop("max_visits", None)
+                else:
+                    record["max_visits"] = validate_max_visits(max_visits)
             else:
                 raise ValueError("未知的渠道操作")
 

@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
+from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, VisitLimitReached, validate_max_visits
 from trendradar.crawler.search.base import (
     BaseSearchProvider,
     SearchProviderError,
@@ -107,6 +108,7 @@ class WebSearchFetcher:
         ai_config: Optional[Dict[str, Any]] = None,
         storage_manager: Any = None,
         timezone: str = DEFAULT_TIMEZONE,
+        default_max_visits: int = DEFAULT_MAX_VISITS,
     ):
         """
         初始化联网搜索抓取器
@@ -129,6 +131,7 @@ class WebSearchFetcher:
         self.ai_config: Optional[Dict[str, Any]] = ai_config
         self.storage_manager: Any = storage_manager
         self.timezone: str = timezone or DEFAULT_TIMEZONE
+        self.default_max_visits = validate_max_visits(default_max_visits)
 
         cfg = self.web_search_config
         self.global_provider: str = str(_cfg_get(cfg, "PROVIDER", "deepseek") or "deepseek").strip().lower()
@@ -295,8 +298,11 @@ class WebSearchFetcher:
         print(f"[联网搜索] 开始执行 {len(self.topics)} 个搜索主题（查询模式：{self.query_mode}）...")
 
         request_count = 0
+        budgets = {}
 
         for topic in self.topics:
+            budget = VisitBudget(topic.max_visits if topic.max_visits is not None else self.default_max_visits)
+            budgets[topic.id] = budget
             provider_name = (topic.provider or self.global_provider or "deepseek").strip().lower()
             id_to_name[topic.id] = topic.name
             id_to_query[topic.id] = " / ".join(topic.queries)
@@ -349,23 +355,27 @@ class WebSearchFetcher:
             last_error = ""
 
             for sub_query, ori_question in sub_queries:
-                if request_count > 0 and self.request_interval > 0:
-                    time.sleep(self.request_interval / 1000.0)
-                request_count += 1
-
                 try:
-                    raw_items = provider.search(
-                        query=sub_query,
-                        count=self.fetch_count,
-                        topic_id=topic.id,
-                        topic_name=topic.name,
-                        ori_question=ori_question,
-                        freshness_days=effective_freshness,
-                        need_content=self.need_content,
-                        exclude_sites=merged_exclude_sites,
-                        reference_date=now,
-                    )
+                    budget.check()
+                    if request_count > 0 and self.request_interval > 0:
+                        time.sleep(self.request_interval / 1000.0)
+                    request_count += 1
+                    with budget.activate():
+                        raw_items = provider.search(
+                            query=sub_query,
+                            count=self.fetch_count,
+                            topic_id=topic.id,
+                            topic_name=topic.name,
+                            ori_question=ori_question,
+                            freshness_days=effective_freshness,
+                            need_content=self.need_content,
+                            exclude_sites=merged_exclude_sites,
+                            reference_date=now,
+                        )
                     success_queries += 1
+                except VisitLimitReached as error:
+                    last_error = str(error)
+                    break
                 except SearchProviderError as e:
                     last_error = str(e)
                     print(f"[联网搜索] 主题「{topic.name}」搜索「{sub_query}」失败：{e}")
@@ -387,8 +397,9 @@ class WebSearchFetcher:
                     self._merge_item(dedup_map, item)
 
             # 该主题所有子查询均失败时记录到 failed_ids，不影响其他主题继续执行
-            if success_queries == 0:
+            if success_queries == 0 or budget.stopped:
                 failed_ids.append(topic.id)
+            if success_queries == 0:
                 print(f"[联网搜索] 主题「{topic.name}」全部搜索均失败（原因：{last_error}）")
                 continue
 
@@ -407,6 +418,12 @@ class WebSearchFetcher:
             )
 
         total_items = sum(len(items) for items in all_items.values())
+        visit_stats = {}
+        for topic in self.topics:
+            budget = budgets[topic.id]
+            visit_stats[("search", topic.id)] = budget.summary()
+            status = f"，{budget.limit_message}" if budget.stopped else ""
+            print(f"[访问] {topic.name}: {budget.count}/{budget.limit}{status}")
         print(
             f"[联网搜索] 搜索完成：{len(all_items)} 个主题成功，"
             f"{len(failed_ids)} 个失败，共保留 {total_items} 条结果"
@@ -420,4 +437,5 @@ class WebSearchFetcher:
             id_to_query=id_to_query,
             id_to_provider=id_to_provider,
             failed_ids=failed_ids,
+            visit_stats=visit_stats,
         )

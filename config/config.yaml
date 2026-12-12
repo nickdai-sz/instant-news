@@ -46,6 +46,7 @@ schedule:
 collection:
   default_frequency: "daily"          # Agent Browser 和联网搜索共用。按 app.timezone 每天一次
                                       # 也可使用 30m、6h、2d 或 always（每次触发都执行）
+  default_max_visits: 100              # 新建渠道预填的单次访问上限，已有渠道可单独覆盖
 
 
 # ===============================================================

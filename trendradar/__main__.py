@@ -7,12 +7,16 @@ TrendRadar 主程序
 """
 
 import argparse
+import json
 import os
+import sqlite3
+import sys
 import webbrowser
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stdout
 from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from trendradar.context import AppContext
 from trendradar import __version__
@@ -20,6 +24,7 @@ from trendradar.core import load_config
 from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
 from trendradar.core.collection_schedule import CollectionRun, cached_collection_items, collector_slot, validate_frequency
 from trendradar.core.config import limit_accounts, parse_multi_account_config
+from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, save_visit_stats
 from trendradar.crawler import DataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old, format_iso_time_friendly
@@ -1119,6 +1124,7 @@ class NewsAnalyzer:
                     article_date_format=feed_config.get("article_date_format", ""),
                     summary_from_body=feed_config.get("summary_from_body", False),
                     frequency=feed_config.get("frequency"),
+                    max_visits=feed_config.get("max_visits"),
                 )
                 if target_id and feed.id != target_id:
                     continue
@@ -1176,10 +1182,12 @@ class NewsAnalyzer:
                 require_publication_date=daily_admission,
                 browser_config=rss_config.get("BROWSER"),
                 skip_before_date=skip_before_date,
+                default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
             )
 
             # 抓取数据
             rss_data = fetcher.fetch_all()
+            self._save_visit_stats(rss_data.visit_stats)
             rss_data.dedup_lookback_days = rss_config.get("DEDUP_LOOKBACK_DAYS", 0)
 
             self._rss_source_failed = len(rss_data.failed_ids)
@@ -1643,9 +1651,11 @@ class NewsAnalyzer:
                 ai_config=self.ctx.config.get("AI", {}),
                 storage_manager=self.storage_manager,
                 timezone=self.ctx.timezone,
+                default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
             )
 
             search_data = fetcher.fetch_all()
+            self._save_visit_stats(search_data.visit_stats)
             self._search_topic_failed = len(search_data.failed_ids)
 
             # 在保存前先基于历史库检测新增（支持跨天去重）
@@ -2113,6 +2123,12 @@ class NewsAnalyzer:
 
         return html_file
 
+    def _save_visit_stats(self, stats: dict) -> None:
+        try:
+            save_visit_stats(self.storage_manager.data_dir, stats, self.ctx.get_time().isoformat(timespec="seconds"))
+        except (OSError, sqlite3.Error) as error:
+            print(f"[访问] 无法保存本次统计：{error}")
+
     def _queue_webhook_article(self, title, url, source, method, author, summary, content) -> None:
         try:
             self._webhook_articles.append(article_payload(title, url, source, method, author, summary, content))
@@ -2198,6 +2214,40 @@ class NewsAnalyzer:
             self.ctx.cleanup()
 
 
+def _export_website(args) -> int:
+    from trendradar.crawler.rss.archive import collect_archive
+    from trendradar.crawler.rss.browser import AgentBrowser
+
+    with redirect_stdout(sys.stderr):
+        from trendradar.ai.client import AIClient
+
+        config = load_config()
+        client = AIClient(config["AI"])
+        if not client.model:
+            raise ValueError("网站采集须配置 AI 模型")
+        if client.model.startswith("deepseek/") and not client.extra_params.keys() & {"extra_body", "thinking", "reasoning_effort"}:
+            client.extra_params = {**client.extra_params, "extra_body": {"thinking": {"type": "disabled"}}}
+        settings = config["RSS"]["BROWSER"]
+        timezone = config.get("TIMEZONE", DEFAULT_TIMEZONE)
+        browser = AgentBrowser(
+            binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
+            interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
+            hosts=[urlsplit(args.collect_website).hostname], default_timezone=timezone,
+        )
+        budget = VisitBudget(args.max_visits if args.max_visits is not None else config["COLLECTION_MAX_VISITS"])
+        with budget.activate():
+            result = collect_archive(
+                browser, args.collect_website, args.days, timezone, client=client, article_path=args.article_path or "",
+                listing_selector=args.listing_selector or "", next_selector=args.next_page_selector or "",
+                published_selector=args.published_selector or "", content_selector=args.content_selector or "",
+                article_date_format=args.article_date_format or "", article_timezone=args.article_timezone or "",
+                budget=budget,
+            )
+        result["visit_stats"] = budget.summary()
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return int(not result["complete"])
+
+
 def main():
     """主程序入口"""
     parser = argparse.ArgumentParser(
@@ -2224,8 +2274,32 @@ def main():
     collect.add_argument("--collect-now", action="store_true", help="立即采集所有已启用的网站与搜索主题")
     collect.add_argument("--collect-channel", metavar="ID", help="立即采集指定 RSS 或网站渠道")
     collect.add_argument("--collect-topic", metavar="ID", help="立即执行指定联网搜索主题")
+    collect.add_argument("--collect-website", metavar="HTTPS_URL", help="逐页采集指定网站的发布列表并输出 JSON")
+    parser.add_argument("--days", type=int, metavar="N", help="网站采集的自然日数，包含今天")
+    parser.add_argument("--max-visits", type=int, metavar="N", help="本次网站导出的访问上限")
+    parser.add_argument("--article-path", metavar="REGEX", help="网站采集的文章路径正则")
+    parser.add_argument("--listing-selector", metavar="CSS", help="网站采集的列表区域 CSS 选择器")
+    parser.add_argument("--next-page-selector", metavar="CSS", help="网站采集的下一页按钮 CSS 选择器")
+    parser.add_argument("--published-selector", metavar="CSS", help="网站采集的发布时间 CSS 选择器")
+    parser.add_argument("--content-selector", metavar="CSS", help="网站采集的文章正文 CSS 选择器")
+    parser.add_argument("--article-date-format", metavar="FORMAT", help="站点自定义发布时间格式")
+    parser.add_argument("--article-timezone", metavar="ZONE", help="站点未标注偏移时使用的时区")
 
     args = parser.parse_args()
+    if args.collect_website:
+        if args.days is None or args.days < 1:
+            parser.error("--collect-website 须提供正整数 --days")
+        if args.doctor or args.show_schedule or args.test_notification:
+            parser.error("--collect-website 须单独执行")
+        try:
+            raise SystemExit(_export_website(args))
+        except (OSError, ValueError, KeyError) as error:
+            parser.exit(1, f"网站采集失败：{error}\n")
+    if any(option is not None for option in (
+        args.days, args.max_visits, args.article_path, args.listing_selector, args.next_page_selector,
+        args.published_selector, args.content_selector, args.article_date_format, args.article_timezone,
+    )):
+        parser.error("网站采集选项须与 --collect-website 一起使用")
     manual = args.collect_now or args.collect_channel or args.collect_topic
 
     debug_mode = False

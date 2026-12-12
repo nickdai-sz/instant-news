@@ -52,6 +52,7 @@ class SearchTopicConfig:
     freshness_days: Optional[int] = None                # ~Nd 覆盖全局时效，None 表示使用全局设置
     provider: Optional[str] = None                      # @provider:xxx 覆盖全局引擎，None 表示使用全局设置
     frequency: Optional[str] = None                     # @frequency:xxx 覆盖全局采集频率
+    max_visits: Optional[int] = None                    # @max_visits:N 覆盖单次访问上限
 
 
 @dataclass
