@@ -78,6 +78,17 @@ class ChannelEditsTests(unittest.TestCase):
         change_channel(self.catalog, "delete", first["id"])
         self.assertEqual(change_channel(self.catalog, "add", payload=feed)["id"], first["id"])
 
+    def test_website_dashboard_rejects_legacy_channel_edits(self):
+        rss = change_channel(self.catalog, "add", payload=self.rss)
+        site = {"kind": "website", "name": "Site", "url": "https://example.org/news/"}
+        website = change_channel(self.catalog, "add", payload=site, allowed_kind="website")
+        self.assertEqual(public_channels(self.catalog, kind="website")["items"], [website])
+        with self.assertRaises(ValueError):
+            change_channel(self.catalog, "add", payload=self.rss, allowed_kind="website")
+        with self.assertRaises(KeyError):
+            change_channel(self.catalog, "toggle", rss["id"], {"enabled": False}, allowed_kind="website")
+        self.assertTrue(load_channels(self.catalog)[0]["enabled"])
+
     def test_invalid_catalog_is_not_replaced(self):
         self.catalog.write_text('{"version": 1, "channels": [')
         with self.assertRaises(CatalogError):

@@ -21,19 +21,19 @@ const statEnabled = document.querySelector('#stat-enabled');
 const statEnabledSub = document.querySelector('#stat-enabled-sub');
 const statWebsite = document.querySelector('#stat-website');
 const statWebsiteSub = document.querySelector('#stat-website-sub');
-const statPending = document.querySelector('#stat-pending');
+const statSearch = document.querySelector('#stat-search');
+const statSearchSub = document.querySelector('#stat-search-sub');
 
 const statCardAll = document.querySelector('#stat-card-all');
 const statCardEnabled = document.querySelector('#stat-card-enabled');
 const statCardWebsite = document.querySelector('#stat-card-website');
-const statCardPending = document.querySelector('#stat-card-pending');
+const statCardSearch = document.querySelector('#stat-card-search');
 
 const statusTabs = Array.from(document.querySelectorAll('#status-tabs .ui-tab'));
 const tabCounts = {
   all: document.querySelector('#tab-count-all'),
   enabled: document.querySelector('#tab-count-enabled'),
   disabled: document.querySelector('#tab-count-disabled'),
-  pending: document.querySelector('#tab-count-pending'),
 };
 
 const searchInput = document.querySelector('#channel-search');
@@ -51,10 +51,7 @@ const kindOptions = Array.from(kindMenu.querySelectorAll('.ui-select-item'));
 const dialog = document.querySelector('#channel-dialog');
 const form = document.querySelector('#channel-form');
 const nameInput = document.querySelector('#channel-name');
-const urlLabel = document.querySelector('#channel-url-label');
-const urlHint = document.querySelector('#channel-url-hint');
 const urlInput = document.querySelector('#channel-url');
-const channelFrequencyField = document.querySelector('#channel-frequency-field');
 const channelFrequency = document.querySelector('#channel-frequency');
 const closeDialogBtn = document.querySelector('#close-channel-dialog');
 const cancelChannel = document.querySelector('#cancel-channel');
@@ -88,13 +85,12 @@ const themeToggle = document.querySelector('#theme-toggle');
 const themeMeta = document.querySelector('meta[name="theme-color"]');
 
 const channelKinds = {
-  rss: 'RSS',
   website: 'Agent Browser',
-  hotlist: '财经热榜',
-  dataset: '结构化数据',
+  search: '联网搜索',
 };
 
 let allItems = [];
+let searchCatalogReady = false;
 let stateFilter = 'all';
 let kindFilter = 'all';
 let searchTerm = '';
@@ -181,13 +177,11 @@ function safeHttpUrl(raw) {
 }
 
 function channelState(item) {
-  if (item.enabled) return 'enabled';
-  return item.kind === 'dataset' ? 'pending' : 'disabled';
+  return item.enabled ? 'enabled' : 'disabled';
 }
 
 function stateLabel(state) {
   if (state === 'enabled') return '已启用';
-  if (state === 'pending') return '待接入';
   return '已停用';
 }
 
@@ -220,7 +214,7 @@ function setBusy(value, spinning = false) {
   frequencyCustom.disabled = value || frequencyValue.value !== 'custom';
   refreshIcon.classList.toggle('ui-spin', value && spinning);
   for (const control of table.querySelectorAll('button')) {
-    control.disabled = value || control.hasAttribute('data-unavailable');
+    control.disabled = value;
   }
 }
 
@@ -246,30 +240,28 @@ function renderSkeleton() {
 function updateStats() {
   const total = allItems.length;
   const enabled = allItems.filter(item => item.enabled).length;
-  const disabled = allItems.filter(item => channelState(item) === 'disabled').length;
-  const pending = allItems.filter(item => channelState(item) === 'pending').length;
-  const rssItems = allItems.filter(item => item.kind === 'rss');
   const webItems = allItems.filter(item => item.kind === 'website');
-  const rssEnabled = rssItems.filter(item => item.enabled).length;
   const webEnabled = webItems.filter(item => item.enabled).length;
+  const searchTotal = total - webItems.length;
+  const searchEnabled = enabled - webEnabled;
 
   statTotal.textContent = String(total);
-  statTotalSub.textContent = `RSS ${rssItems.length} · 网页 ${webItems.length}`;
+  statTotalSub.textContent = `网站 ${webItems.length} · 搜索 ${searchTotal}`;
   statEnabled.textContent = String(enabled);
-  statEnabledSub.textContent = `RSS ${rssEnabled} · 网页 ${webEnabled}`;
+  statEnabledSub.textContent = `网站 ${webEnabled} · 搜索 ${searchEnabled}`;
   statWebsite.textContent = String(webItems.length);
-  statWebsiteSub.textContent = `${webEnabled} 个正在采集`;
-  statPending.textContent = String(pending);
+  statWebsiteSub.textContent = `${webEnabled} 个已启用`;
+  statSearch.textContent = searchCatalogReady ? String(searchTotal) : '—';
+  statSearchSub.textContent = searchCatalogReady ? `${searchEnabled} 个已启用` : '读取搜索主题失败';
 
   tabCounts.all.textContent = String(total);
   tabCounts.enabled.textContent = String(enabled);
-  tabCounts.disabled.textContent = String(disabled);
-  tabCounts.pending.textContent = String(pending);
+  tabCounts.disabled.textContent = String(total - enabled);
 
   statCardAll.dataset.active = String(stateFilter === 'all' && kindFilter === 'all');
   statCardEnabled.dataset.active = String(stateFilter === 'enabled' && kindFilter === 'all');
   statCardWebsite.dataset.active = String(kindFilter === 'website' && stateFilter === 'all');
-  statCardPending.dataset.active = String(stateFilter === 'pending' && kindFilter === 'all');
+  statCardSearch.dataset.active = String(kindFilter === 'search' && stateFilter === 'all');
 }
 
 function syncFilterControls() {
@@ -335,11 +327,13 @@ function renderTable() {
       span.textContent = item.name;
       sourceWrap.append(span);
     }
-    const hostEl = document.createElement('span');
-    hostEl.className = 'channel-host';
-    hostEl.textContent = parsedHome ? parsedHome.hostname : item.id;
-    hostEl.title = item.id;
-    sourceWrap.append(hostEl);
+    if (parsedHome) {
+      const hostEl = document.createElement('span');
+      hostEl.className = 'channel-host';
+      hostEl.textContent = parsedHome.hostname;
+      hostEl.title = item.id;
+      sourceWrap.append(hostEl);
+    }
     row.insertCell().append(sourceWrap);
 
     // 分类
@@ -353,23 +347,18 @@ function renderTable() {
     const kindBadge = document.createElement('span');
     kindBadge.className = 'ui-badge';
     kindBadge.dataset.method = item.kind;
-    kindBadge.textContent = channelKinds[item.kind] || item.kind;
+    kindBadge.textContent = channelKinds[item.kind];
     row.insertCell().append(kindBadge);
 
-    const frequencyCell = row.insertCell();
-    if (item.kind === 'website') {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'ui-btn';
-      button.dataset.variant = 'outline';
-      button.dataset.size = 'xs';
-      button.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认';
-      button.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
-      button.addEventListener('click', () => openFrequencyDialog(`website:${item.id}`));
-      frequencyCell.append(button);
-    } else {
-      frequencyCell.textContent = '—';
-    }
+    const frequencyButton = document.createElement('button');
+    frequencyButton.type = 'button';
+    frequencyButton.className = 'ui-btn';
+    frequencyButton.dataset.variant = 'outline';
+    frequencyButton.dataset.size = 'xs';
+    frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认';
+    frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
+    frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
+    row.insertCell().append(frequencyButton);
 
     // 状态
     const statusBadge = document.createElement('span');
@@ -384,6 +373,17 @@ function renderTable() {
     // 启用 Switch
     const switchCell = row.insertCell();
     switchCell.className = 'col-center';
+    const actionCell = row.insertCell();
+    actionCell.className = 'col-right';
+    rows.append(row);
+    if (item.kind === 'search') {
+      const globalControl = document.createElement('span');
+      globalControl.className = 'channel-host';
+      globalControl.textContent = '全局控制';
+      switchCell.append(globalControl);
+      continue;
+    }
+
     const path = `${channelApi}/${encodeURIComponent(item.id)}`;
     const nextLabel = item.enabled ? '停用' : '启用';
     const toggle = document.createElement('button');
@@ -396,21 +396,13 @@ function renderTable() {
     thumb.className = 'ui-switch-thumb';
     thumb.setAttribute('aria-hidden', 'true');
     toggle.append(thumb);
-    if (item.kind === 'dataset' && !item.enabled) {
-      toggle.setAttribute('data-unavailable', '');
-      toggle.disabled = true;
-      toggle.title = '该结构化数据源尚未接入适配器';
-    } else {
-      toggle.title = nextLabel;
-      toggle.addEventListener('click', () => {
-        editChannel(path, 'PATCH', {enabled: !item.enabled}, `已${nextLabel}「${item.name}」`);
-      });
-    }
+    toggle.title = nextLabel;
+    toggle.addEventListener('click', () => {
+      editChannel(path, 'PATCH', {enabled: !item.enabled}, `已${nextLabel}「${item.name}」`);
+    });
     switchCell.append(toggle);
 
     // 操作 Delete
-    const actionCell = row.insertCell();
-    actionCell.className = 'col-right';
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'ui-btn';
@@ -426,8 +418,6 @@ function renderTable() {
     ));
     remove.addEventListener('click', () => openDeleteDialog(item));
     actionCell.append(remove);
-
-    rows.append(row);
   }
 
   table.replaceChildren(rows);
@@ -437,7 +427,7 @@ function renderTable() {
   if (showEmpty) {
     tableEmptyTitle.textContent = allItems.length === 0 ? '暂无采集渠道' : '没有匹配的渠道';
     tableEmptyDesc.textContent = allItems.length === 0
-      ? '点击右上角「新增渠道」添加第一个 RSS 或 Agent Browser 来源。'
+      ? '点击右上角「新增网站」添加 Agent Browser 来源。'
       : '尝试调整状态标签、接入方式或搜索关键词。';
     resetFiltersBtn.hidden = !isFiltered;
   }
@@ -451,8 +441,17 @@ function renderTable() {
 }
 
 async function fetchCatalog() {
-  const {items} = await requestJson();
-  allItems = items;
+  const [{items}, settings] = await Promise.all([
+    requestJson(),
+    requestJson(collectionApi).catch(() => null),
+  ]);
+  searchCatalogReady = Array.isArray(settings?.search_topics);
+  allItems = [
+    ...items.filter(item => item.kind === 'website'),
+    ...(settings?.search_topics ?? []).map(topic => ({
+      ...topic, kind: 'search', category: '搜索主题', enabled: settings.search_enabled,
+    })),
+  ];
   syncFilterControls();
   renderTable();
 }
@@ -509,21 +508,6 @@ async function editChannel(path, method, data, message) {
   } finally {
     setBusy(false);
   }
-}
-
-function selectedKind() {
-  return form.querySelector('input[name="kind"]:checked')?.value || 'rss';
-}
-
-function updateForm() {
-  const website = selectedKind() === 'website';
-  channelFrequencyField.hidden = !website;
-  channelFrequency.disabled = !website;
-  urlLabel.textContent = website ? '发布列表地址' : 'RSS 订阅地址';
-  urlInput.placeholder = website ? 'https://example.com/news/' : 'https://example.com/feed.xml';
-  urlHint.textContent = website
-    ? '填写能看到文章列表的 HTTPS 页面，系统会自动识别本站文章链接。'
-    : '支持公开可访问的 RSS 2.0、Atom 或 JSON Feed 地址。';
 }
 
 function frequencyLabel(value) {
@@ -725,8 +709,10 @@ async function submitFrequency(event) {
   showFrequencyError();
   try {
     const {item} = await requestJson(path, 'PATCH', payload);
-    if (item) {
-      allItems = allItems.map(current => current.id === item.id ? item : current);
+    if (task.kind !== 'default') {
+      allItems = allItems.map(current => current.kind === task.kind && current.id === task.id
+        ? (item ?? {...current, frequency})
+        : current);
       renderTable();
     }
     frequencyDialog.close();
@@ -842,9 +828,9 @@ statCardWebsite.addEventListener('click', () => {
   renderTable();
 });
 
-statCardPending.addEventListener('click', () => {
-  stateFilter = 'pending';
-  kindFilter = 'all';
+statCardSearch.addEventListener('click', () => {
+  stateFilter = 'all';
+  kindFilter = 'search';
   syncFilterControls();
   renderTable();
 });
@@ -897,7 +883,6 @@ frequencyDialog.addEventListener('click', event => {
 addChannel.addEventListener('click', () => {
   form.reset();
   showFormError();
-  updateForm();
   dialog.showModal();
   nameInput.focus();
 });
@@ -909,18 +894,14 @@ dialog.addEventListener('click', event => {
   if (!busy && event.target === dialog) dialog.close();
 });
 
-for (const radio of form.querySelectorAll('input[name="kind"]')) {
-  radio.addEventListener('change', updateForm);
-}
-
 form.addEventListener('submit', event => {
   event.preventDefault();
   const data = {
     name: nameInput.value.trim(),
-    kind: selectedKind(),
+    kind: 'website',
     url: urlInput.value.trim(),
   };
-  if (data.kind === 'website' && channelFrequency.value.trim()) {
+  if (channelFrequency.value.trim()) {
     data.frequency = channelFrequency.value.trim();
   }
   editChannel(channelApi, 'POST', data, `已新增「${data.name}」`);

@@ -96,8 +96,11 @@ def _check_url(url: object, channel_id: str) -> SplitResult:
     return parts
 
 
-def public_channels(path: Path) -> dict:
-    return {"version": 1, "items": [_public_channel(item) for item in load_channels(path)]}
+def public_channels(path: Path, *, kind: str | None = None) -> dict:
+    return {
+        "version": 1,
+        "items": [_public_channel(item) for item in load_channels(path) if kind is None or item["kind"] == kind],
+    }
 
 
 def _public_channel(channel: dict) -> dict:
@@ -107,7 +110,10 @@ def _public_channel(channel: dict) -> dict:
     return public
 
 
-def change_channel(path: Path, operation: str, channel_id: str = "", payload: dict | None = None) -> dict:
+def change_channel(
+    path: Path, operation: str, channel_id: str = "", payload: dict | None = None,
+    *, allowed_kind: str | None = None,
+) -> dict:
     """Validate the complete catalog and replace it atomically after a local edit."""
     with _WRITE_LOCK:
         try:
@@ -121,6 +127,8 @@ def change_channel(path: Path, operation: str, channel_id: str = "", payload: di
             if not isinstance(payload, dict) or payload.keys() - CREATE_FIELDS:
                 raise ValueError("请提交有效的渠道字段")
             kind = payload.get("kind")
+            if allowed_kind is not None and kind != allowed_kind:
+                raise ValueError("渠道清单支持新增 Agent Browser 网站")
             if not isinstance(kind, str) or kind not in EDITABLE_KINDS:
                 raise ValueError("可新增 RSS 或 Agent Browser 渠道")
             if kind == "rss" and payload.keys() & WEBSITE_FIELDS:
@@ -146,6 +154,8 @@ def change_channel(path: Path, operation: str, channel_id: str = "", payload: di
             if index is None:
                 raise KeyError(channel_id)
             record = records[index]
+            if allowed_kind is not None and record["kind"] != allowed_kind:
+                raise KeyError(channel_id)
             if operation == "delete":
                 records.pop(index)
             elif operation == "toggle":

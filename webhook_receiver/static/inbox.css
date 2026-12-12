@@ -38,10 +38,6 @@
   --status-active-text: #047857;
   --status-active-dot: #10b981;
 
-  --status-pending-bg: #fffbeb;
-  --status-pending-border: #fde68a;
-  --status-pending-text: #b45309;
-  --status-pending-dot: #f59e0b;
 
   --method-rss-bg: #fff7ed;
   --method-rss-border: #fed7aa;
@@ -102,10 +98,6 @@ html.dark {
   --status-active-text: #6ee7b7;
   --status-active-dot: #34d399;
 
-  --status-pending-bg: rgb(120 53 15 / 0.32);
-  --status-pending-border: rgb(245 158 11 / 0.35);
-  --status-pending-text: #fcd34d;
-  --status-pending-dot: #fbbf24;
 
   --method-rss-bg: rgb(124 45 18 / 0.32);
   --method-rss-border: rgb(249 115 22 / 0.35);
@@ -869,13 +861,6 @@ button.stat-card[data-active="true"] {
   color: var(--muted-foreground);
 }
 
-.ui-badge[data-status="pending"] {
-  border-radius: var(--radius-full);
-  background: var(--status-pending-bg);
-  border-color: var(--status-pending-border);
-  color: var(--status-pending-text);
-}
-
 .ui-dot {
   width: 0.4rem;
   height: 0.4rem;
@@ -886,7 +871,6 @@ button.stat-card[data-active="true"] {
 
 .ui-badge[data-status="enabled"] .ui-dot { background: var(--status-active-dot); }
 .ui-badge[data-status="disabled"] .ui-dot { background: var(--muted-foreground); }
-.ui-badge[data-status="pending"] .ui-dot { background: var(--status-pending-dot); }
 
 .ui-badge[data-method="rss"] {
   background: var(--method-rss-bg);
@@ -912,7 +896,6 @@ button.stat-card[data-active="true"] {
   color: var(--method-hotlist-text);
 }
 
-.ui-badge[data-method="dataset"],
 .ui-badge[data-method="unknown"] {
   background: var(--secondary);
   border-color: var(--border);
@@ -1584,101 +1567,6 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
   padding-top: 0.15rem;
 }
 
-/* Radio Card Group (shadcn/ui) */
-.ui-radio-cards {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
-}
-
-.ui-radio-card {
-  position: relative;
-  display: block;
-  cursor: pointer;
-}
-
-.ui-radio-card input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  margin: 0;
-  cursor: pointer;
-}
-
-.ui-radio-card-box {
-  display: grid;
-  gap: 0.25rem;
-  height: 100%;
-  padding: 0.75rem 0.8rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--input);
-  background: var(--background);
-  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.ui-radio-card:hover .ui-radio-card-box {
-  background: var(--accent);
-}
-
-.ui-radio-card input:checked + .ui-radio-card-box {
-  border-color: var(--primary);
-  background: color-mix(in srgb, var(--secondary) 65%, var(--background));
-  box-shadow: 0 0 0 1px var(--primary);
-}
-
-.ui-radio-card input:focus-visible + .ui-radio-card-box {
-  box-shadow: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
-}
-
-.ui-radio-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.4rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--foreground);
-}
-
-.ui-radio-card-head-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.ui-radio-card-check {
-  width: 0.875rem;
-  height: 0.875rem;
-  border-radius: var(--radius-full);
-  border: 1.5px solid var(--muted-foreground);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
-}
-
-.ui-radio-card-check .ui-icon {
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-.ui-radio-card input:checked + .ui-radio-card-box .ui-radio-card-check {
-  border-color: var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-
-.ui-radio-card input:checked + .ui-radio-card-box .ui-radio-card-check .ui-icon {
-  opacity: 1;
-}
-
-.ui-radio-card-desc {
-  font-size: 0.75rem;
-  line-height: 1.4;
-  color: var(--muted-foreground);
-}
-
 /* Sonner / Toast (shadcn/ui) */
 .toast-viewport {
   position: fixed;
@@ -1768,10 +1656,6 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
 
   .record-summary-right {
     padding-left: 1.7rem;
-  }
-
-  .ui-radio-cards {
-    grid-template-columns: 1fr;
   }
 
   .ui-table th,

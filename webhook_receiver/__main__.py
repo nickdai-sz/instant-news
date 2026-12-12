@@ -189,7 +189,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         try:
             from trendradar.channels import public_channels
 
-            result = public_channels(self.server.channels)
+            result = public_channels(self.server.channels, kind="website")
         except (ImportError, OSError, ValueError):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法读取渠道清单，请检查项目环境和渠道配置"})
             return
@@ -282,7 +282,7 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法加载渠道配置，请检查项目环境"})
             return
         try:
-            item = change_channel(self.server.channels, operation, channel_id, payload)
+            item = change_channel(self.server.channels, operation, channel_id, payload, allowed_kind="website")
         except ChannelConflict as error:
             self._json(HTTPStatus.CONFLICT, {"error": str(error)})
             return

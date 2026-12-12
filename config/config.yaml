@@ -68,7 +68,7 @@ collection:
 channels_file: "channels.json"         # 渠道清单与站点规则
 
 platforms:
-  enabled: false                        # 能源部署停用热榜，只使用 RSS 和 Agent Browser
+  enabled: false                        # 能源部署使用 Agent Browser 和联网搜索
   api_url: ""                            # 热榜数据 API 地址（留空使用默认地址）
                                         # 如果你自行部署了 newsnow，填入你的地址，如: https://your-domain.com/api/s
   sources: []                          # 未指定 channels_file 时使用此内联列表
@@ -83,7 +83,7 @@ platforms:
 # max_age_days: 可选，覆盖全局 freshness_filter.max_age_days
 # ===============================================================
 rss:
-  enabled: true                       # 启用 RSS 及 Agent Browser 渠道
+  enabled: true                       # 启用当前渠道清单中的 Agent Browser 网站
   daily_admission: true               # 只收录上海时区当天发布、通过主题和 AI 判断的文章
   admission_max_candidates: 96        # 每轮最多交给模型判断的候选数量
   browser:

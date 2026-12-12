@@ -65,7 +65,7 @@
     <section class="page-header">
       <div class="page-title-group">
         <h1 class="page-title">渠道清单</h1>
-        <p class="page-description">管理采集来源和频率，保存后从下一轮采集生效。</p>
+        <p class="page-description">管理 Agent Browser 网站、联网搜索主题和采集频率。</p>
       </div>
       <div class="page-actions">
         <button type="button" class="ui-btn" data-variant="outline" id="edit-frequencies">
@@ -85,7 +85,7 @@
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M5 12h14"/><path d="M12 5v14"/>
           </svg>
-          <span>新增渠道</span>
+          <span>新增网站</span>
         </button>
       </div>
     </section>
@@ -111,7 +111,7 @@
           </svg>
         </span>
         <span class="stat-value" id="stat-enabled">—</span>
-        <span class="stat-sub" id="stat-enabled-sub">RSS / 网页来源</span>
+        <span class="stat-sub" id="stat-enabled-sub">正在统计…</span>
       </button>
       <button type="button" class="stat-card" id="stat-card-website">
         <span class="stat-head">
@@ -125,17 +125,15 @@
         <span class="stat-value" id="stat-website">—</span>
         <span class="stat-sub" id="stat-website-sub">官网渲染采集</span>
       </button>
-      <button type="button" class="stat-card" id="stat-card-pending">
+      <button type="button" class="stat-card" id="stat-card-search">
         <span class="stat-head">
-          <span>待接入</span>
+          <span>联网搜索</span>
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
-            <ellipse cx="12" cy="5" rx="9" ry="3"/>
-            <path d="M3 5V19A9 3 0 0 0 21 19V5"/>
-            <path d="M3 12A9 3 0 0 0 21 12"/>
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
           </svg>
         </span>
-        <span class="stat-value" id="stat-pending">—</span>
-        <span class="stat-sub">结构化数据源</span>
+        <span class="stat-value" id="stat-search">—</span>
+        <span class="stat-sub" id="stat-search-sub">正在读取主题…</span>
       </button>
     </section>
 
@@ -149,9 +147,6 @@
         </button>
         <button type="button" class="ui-tab" role="tab" data-state="disabled" aria-selected="false">
           <span>已停用</span><span class="ui-tab-count" id="tab-count-disabled">0</span>
-        </button>
-        <button type="button" class="ui-tab" role="tab" data-state="pending" aria-selected="false">
-          <span>待接入</span><span class="ui-tab-count" id="tab-count-pending">0</span>
         </button>
       </div>
 
@@ -184,16 +179,12 @@
               <span>全部方式</span>
               <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
             </button>
-            <button type="button" class="ui-select-item" role="option" data-value="rss" aria-selected="false">
-              <span>RSS</span>
-              <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
             <button type="button" class="ui-select-item" role="option" data-value="website" aria-selected="false">
               <span>Agent Browser</span>
               <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
             </button>
-            <button type="button" class="ui-select-item" role="option" data-value="dataset" aria-selected="false">
-              <span>结构化数据</span>
+            <button type="button" class="ui-select-item" role="option" data-value="search" aria-selected="false">
+              <span>联网搜索</span>
               <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
             </button>
           </div>
@@ -246,8 +237,8 @@
     <form class="ui-dialog-form" id="channel-form">
       <div class="ui-dialog-header">
         <div class="ui-dialog-title-group">
-          <h2 class="ui-dialog-title" id="channel-dialog-title">新增渠道</h2>
-          <p class="ui-dialog-description" id="channel-dialog-desc">仅需填写名称、接入方式与采集地址，其余字段由系统自动补全。</p>
+          <h2 class="ui-dialog-title" id="channel-dialog-title">新增网站</h2>
+          <p class="ui-dialog-description" id="channel-dialog-desc">Agent Browser 会打开发布列表并识别文章链接。</p>
         </div>
         <button type="button" class="ui-btn ui-dialog-close" data-variant="ghost" data-size="icon" id="close-channel-dialog" aria-label="关闭弹窗">
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -263,53 +254,11 @@
         </div>
 
         <div class="ui-field">
-          <span class="ui-label" id="channel-kind-label">接入方式</span>
-          <div class="ui-radio-cards" role="radiogroup" aria-labelledby="channel-kind-label">
-            <label class="ui-radio-card">
-              <input type="radio" name="kind" value="rss" checked>
-              <span class="ui-radio-card-box">
-                <span class="ui-radio-card-head">
-                  <span class="ui-radio-card-head-label">
-                    <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>
-                    </svg>
-                    <span>RSS</span>
-                  </span>
-                  <span class="ui-radio-card-check" aria-hidden="true">
-                    <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
-                  </span>
-                </span>
-                <span class="ui-radio-card-desc">XML / Atom / JSON 订阅源</span>
-              </span>
-            </label>
-            <label class="ui-radio-card">
-              <input type="radio" name="kind" value="website">
-              <span class="ui-radio-card-box">
-                <span class="ui-radio-card-head">
-                  <span class="ui-radio-card-head-label">
-                    <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" aria-hidden="true">
-                      <circle cx="12" cy="12" r="10"/><path d="M2 12h20"/>
-                      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/>
-                    </svg>
-                    <span>Agent Browser</span>
-                  </span>
-                  <span class="ui-radio-card-check" aria-hidden="true">
-                    <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
-                  </span>
-                </span>
-                <span class="ui-radio-card-desc">自动识别官网文章链接</span>
-              </span>
-            </label>
-          </div>
+          <label class="ui-label" for="channel-url">发布列表地址</label>
+          <input class="ui-input" type="url" id="channel-url" name="url" required placeholder="https://example.com/news/" autocomplete="off">
         </div>
 
         <div class="ui-field">
-          <label class="ui-label" for="channel-url" id="channel-url-label">RSS 订阅地址</label>
-          <input class="ui-input" type="url" id="channel-url" name="url" required placeholder="https://example.com/feed.xml" autocomplete="off">
-          <p class="ui-field-hint" id="channel-url-hint">支持公开可访问的 RSS 2.0、Atom 或 JSON Feed 地址。</p>
-        </div>
-
-        <div class="ui-field" id="channel-frequency-field" hidden>
           <label class="ui-label" for="channel-frequency">采集频率</label>
           <input class="ui-input" id="channel-frequency" name="frequency" list="channel-frequency-options"
                  placeholder="继承默认频率" aria-describedby="channel-frequency-hint" autocomplete="off">

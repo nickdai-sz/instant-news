@@ -1374,13 +1374,13 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 ##### 能源资讯渠道
 
-渠道配置集中在 [`config/channels.json`](config/channels.json)。采集程序每轮重新读取清单。已有渠道请保留 `id`。安装项目依赖后，可在本机的 [渠道清单](http://127.0.0.1:8765/channels) 新增 RSS 或 Agent Browser 渠道，或启用、停用和删除已有渠道。操作保存到渠道配置，从下一轮采集起生效。尚未接入适配器的结构化数据渠道会显示为待接入。
+本机的 [渠道清单](http://127.0.0.1:8765/channels) 显示 Agent Browser 网站和联网搜索主题。网站保存在 [`config/channels.json`](config/channels.json)，可在网页新增、启用、停用和删除；联网搜索主题来自 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有网站时请保留 `id`。
 
-新增表单只需要渠道名称、接入方式和采集地址。系统生成渠道 ID，来源主页取采集地址所在站点的首页，分类默认为「未分类」。新渠道默认启用，可在清单中停用。
+新增网站时填写名称和发布列表地址。系统生成渠道 ID，来源主页取采集地址所在站点的首页，分类默认为「未分类」。新渠道默认启用，可在清单中停用。
 
-启用的渠道分为 RSS 和 Agent Browser 两种。`kind: rss` 的 `url` 是订阅地址。`kind: website` 的 `url` 是官网发布列表，默认自动识别同站文章链接；无时区偏移的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则、用 `listing_title_pattern` 筛选混合栏目链接，或仅在跨时区/歧义日期格式时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
+Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接，未标明时区的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则，用 `listing_title_pattern` 筛选混合栏目链接，或在跨时区、日期格式有歧义时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
 
-在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认、单个 Agent Browser 渠道或配置文件中的联网搜索主题。也可以点击网站所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
+在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认或单个任务。也可以点击网站或搜索主题所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
 
 `daily` 表示按 `app.timezone` 每个自然日成功执行一次。可用值还包括 `always`（每次触发执行）及 `30m`、`6h`、`2d` 这样的时间间隔。间隔从上一次成功批次的开始时间算起。任务在下次采集程序启动且时间线允许时执行。本地数据目录的 `collection/` 保存运行记录，使用临时运行环境时须保留此目录才能跨次限频。
 
