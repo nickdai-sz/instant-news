@@ -125,6 +125,7 @@ def public_channels(
 def _public_channel(channel: dict, default_lookback_days: int) -> dict:
     public = {**{field: channel[field] for field in PUBLIC_FIELDS[:-1]}, "enabled": channel.get("enabled", True)}
     if channel["kind"] in EDITABLE_KINDS:
+        public["source_url"] = channel["url"]
         public["frequency"] = channel.get("frequency")
         public["max_visits"] = channel.get("max_visits")
         public["lookback_days"] = channel.get("lookback_days", default_lookback_days)

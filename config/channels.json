@@ -2,45 +2,6 @@
   "version": 1,
   "channels": [
     {
-      "id": "csrc-news",
-      "name": "中国证监会 · 要闻",
-      "kind": "rss",
-      "category": "证券监管",
-      "homepage": "https://www.csrc.gov.cn/csrc/c100028/common_xq_list.shtml",
-      "url": "https://rsshub-balancer.virworks.moe/gov/csrc/news/c100028/common_xq_list.shtml",
-      "max_items": 12
-    },
-    {
-      "id": "szse-rules",
-      "name": "深交所 · 最新规则",
-      "kind": "rss",
-      "category": "交易所规则",
-      "homepage": "https://www.szse.cn/lawrules/index.html",
-      "url": "https://rsshub.cups.moe/szse/rule",
-      "max_items": 12
-    },
-    {
-      "id": "cls-telegraph",
-      "name": "财联社 · 电报",
-      "kind": "rss",
-      "category": "证券金融资讯",
-      "homepage": "https://www.cls.cn/telegraph",
-      "url": "https://rsshub.cups.moe/cls/telegraph",
-      "max_items": 12
-    },
-    {
-      "id": "ofgem-press",
-      "name": "英国能源监管机构 Ofgem · 新闻稿",
-      "kind": "website",
-      "category": "能源监管",
-      "homepage": "https://www.ofgem.gov.uk/news-and-insight/press-releases",
-      "url": "https://www.ofgem.gov.uk/news-and-insight/press-releases",
-      "article_path": "/press-release/[^/]+/?",
-      "article_timezone": "Europe/London",
-      "summary_from_body": true,
-      "max_items": 3
-    },
-    {
       "name": "深圳证监局处罚决定书",
       "kind": "website",
       "max_visits": 100,

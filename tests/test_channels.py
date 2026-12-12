@@ -53,6 +53,7 @@ class ChannelEditsTests(unittest.TestCase):
         del feed["homepage"]
         added = change_channel(self.catalog, "add", payload=feed)
         self.assertEqual(added["homepage"], "https://feeds.example.org:8443/")
+        self.assertEqual(added["source_url"], feed["url"])
         self.assertEqual(load_channels(self.catalog)[0]["url"], feed["url"])
         explicit = change_channel(self.catalog, "add", payload={
             **feed, "id": "explicit-homepage", "homepage": "https://publisher.example.org/news/",
@@ -60,10 +61,12 @@ class ChannelEditsTests(unittest.TestCase):
         self.assertEqual(explicit["homepage"], "https://publisher.example.org/news/")
 
     def test_website_can_be_added_with_just_basic_fields_and_listing(self):
-        site = {"name": "Energy News", "kind": "website", "url": "https://example.org/news/"}
+        site = {"name": "Energy News", "kind": "website", "url": "https://example.org/news/?channelid=123#latest"}
         added = change_channel(self.catalog, "add", payload=site)
         self.assertRegex(added["id"], r"^website-[a-f0-9]{16}$")
         self.assertEqual(added["homepage"], "https://example.org/")
+        self.assertEqual(added["source_url"], site["url"])
+        self.assertEqual(public_channels(self.catalog)["items"][0]["source_url"], site["url"])
         self.assertEqual(added["category"], "未分类")
         self.assertTrue(added["enabled"])
         self.assertNotIn("article_path", load_channels(self.catalog)[0])

@@ -472,14 +472,15 @@ function renderTable() {
     const row = document.createElement('tr');
     const state = channelState(item);
     const parsedHome = safeHttpUrl(item.homepage);
+    const parsedSource = safeHttpUrl(item.source_url ?? item.homepage);
 
     // 来源
     const sourceWrap = document.createElement('div');
     sourceWrap.className = 'channel-source';
-    if (parsedHome) {
+    if (parsedSource) {
       const link = document.createElement('a');
       link.className = 'channel-link';
-      link.href = parsedHome.href;
+      link.href = parsedSource.href;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       const linkText = document.createElement('span');
