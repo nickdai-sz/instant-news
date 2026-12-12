@@ -9,6 +9,7 @@ TrendRadar 主程序
 import argparse
 import os
 import webbrowser
+from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -17,10 +18,13 @@ from trendradar.context import AppContext
 from trendradar import __version__
 from trendradar.core import load_config
 from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
-from trendradar.core.collection_schedule import CollectionRun, cached_collection_items, validate_frequency
+from trendradar.core.collection_schedule import CollectionRun, cached_collection_items, collector_slot, validate_frequency
+from trendradar.core.config import limit_accounts, parse_multi_account_config
 from trendradar.crawler import DataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old, format_iso_time_friendly
+from trendradar.utils.article import article_payload
+from trendradar.notification.articles import send_article_webhooks
 from trendradar.ai import AIAnalyzer, AIAnalysisResult
 from trendradar.core.scheduler import ResolvedSchedule
 from trendradar.commands import check_all_versions, run_doctor, run_test_notification, handle_status_commands
@@ -94,6 +98,8 @@ class NewsAnalyzer:
         self._search_total_count = 0
         self._search_matched_count = 0
         self._search_new_count = 0
+        self._webhook_articles = [] if config.get("GENERIC_WEBHOOK_FORMAT") == "articles" else None
+        self._collection_failed = False
 
         # 初始化存储管理器（使用 AppContext）
         self._init_storage_manager()
@@ -852,7 +858,10 @@ class NewsAnalyzer:
         has_news_content = self._has_valid_content(stats, new_titles)
         has_rss_content = bool(rss_items and len(rss_items) > 0)
         has_search_content = bool(search_items and len(search_items) > 0)
-        has_any_content = has_news_content or has_rss_content or has_search_content
+        article_push = getattr(self, "_webhook_articles", None)
+        has_any_content = has_news_content or has_rss_content or has_search_content or bool(
+            cfg.get("GENERIC_WEBHOOK_URL") and article_push
+        )
 
         # 计算各数据源匹配条数
         news_count = sum(len(stat.get("titles", [])) for stat in stats) if stats else 0
@@ -873,6 +882,9 @@ class NewsAnalyzer:
             if search_count > 0:
                 content_parts.append(f"联网搜索 {search_count} 条")
             total_count = news_count + rss_count + search_count
+            if not content_parts and article_push:
+                total_count = len(article_push)
+                content_parts.append(f"文章 {total_count} 条")
             print(f"[推送] 准备发送：{' + '.join(content_parts)}，合计 {total_count} 条")
 
             # 调度系统决策
@@ -936,6 +948,7 @@ class NewsAnalyzer:
                 ai_analysis=ai_result,
                 standalone_data=standalone_data,
                 skip_translation=True,
+                article_push=article_push,
             )
 
             if not results:
@@ -1044,7 +1057,9 @@ class NewsAnalyzer:
 
         return results, id_to_name, failed_ids
 
-    def _crawl_rss_data(self) -> Tuple[Optional[List[Dict]], Optional[List[Dict]], Optional[List[Dict]], set]:
+    def _crawl_rss_data(
+        self, *, manual: bool = False, target_id: Optional[str] = None,
+    ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]], Optional[List[Dict]], set]:
         """
         执行 RSS 数据抓取
 
@@ -1056,7 +1071,7 @@ class NewsAnalyzer:
             - rss_new_urls: 原始新增 RSS 条目的 URL 集合（用于 AI 模式 is_new 检测）
             如果未启用或失败返回 (None, None, None, set())
         """
-        if not self.ctx.rss_enabled:
+        if not self.ctx.rss_enabled and not target_id:
             return None, None, None, set()
 
         rss_feeds = self.ctx.rss_feeds
@@ -1105,7 +1120,9 @@ class NewsAnalyzer:
                     summary_from_body=feed_config.get("summary_from_body", False),
                     frequency=feed_config.get("frequency"),
                 )
-                if feed.id and feed.url and feed.enabled:
+                if target_id and feed.id != target_id:
+                    continue
+                if feed.id and feed.url and (feed.enabled or target_id):
                     feeds.append(feed)
 
             if not feeds:
@@ -1115,15 +1132,16 @@ class NewsAnalyzer:
             self._rss_source_total = len(feeds)
             self._rss_source_failed = 0
             now = self.ctx.get_time()
-            default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
-            frequencies = {
-                feed.id: validate_frequency(
-                    feed.frequency if feed.frequency is not None else default_frequency, f"网页渠道 {feed.id} 的 frequency"
-                ) if feed.uses_browser else "always"
-                for feed in feeds
-            }
-            collection = CollectionRun(self.storage_manager.data_dir, "website", now, frequencies)
-            feeds = [feed for feed in feeds if feed.id in collection.due]
+            if not manual:
+                default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+                frequencies = {
+                    feed.id: validate_frequency(
+                        feed.frequency if feed.frequency is not None else default_frequency, f"网页渠道 {feed.id} 的 frequency"
+                    ) if feed.uses_browser else "always"
+                    for feed in feeds
+                }
+                collection = CollectionRun(self.storage_manager.data_dir, "website", now, frequencies)
+                feeds = [feed for feed in feeds if feed.id in collection.due]
             if skipped := self._rss_source_total - len(feeds):
                 print(f"[Agent Browser] 本轮跳过 {skipped} 个网站采集任务")
             if not feeds:
@@ -1184,23 +1202,39 @@ class NewsAnalyzer:
 
             # 保存到存储后端
             if self.storage_manager.save_rss_data(rss_data):
-                if not has_pending_admission:
+                if collection is not None and not has_pending_admission:
                     collection.record_success(
                         set(rss_data.items) - set(rss_data.failed_ids), rss_data.date, rss_data.crawl_time,
                     )
                 print(f"[RSS] 数据已保存到存储后端")
 
+                if getattr(self, "_webhook_articles", None) is not None:
+                    methods = {feed.id: "website" if feed.uses_browser else "rss" for feed in feeds}
+                    records = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
+                    if not daily_admission:
+                        records = self._filter_rss_by_keywords(records)
+                    for record in records:
+                        self._queue_webhook_article(
+                            record["title"], record["url"], record["feed_name"], methods[record["feed_id"]],
+                            record["author"], record["summary"], record["content"],
+                        )
+                if manual:
+                    self._collection_failed |= bool(self._rss_source_failed or has_pending_admission)
+                    return None, None, None, set()
                 # 处理 RSS 数据（按模式过滤）并返回用于合并推送
                 return self._process_rss_data_by_mode(rss_data, cached_times=collection.cached_times)
             else:
+                self._collection_failed = True
                 print(f"[RSS] 数据保存失败")
                 return None, None, None, set()
 
         except ImportError as e:
+            self._collection_failed = True
             print(f"[RSS] 缺少依赖: {e}")
             print("[RSS] 请安装 feedparser: pip install feedparser")
             return None, None, None, set()
         except Exception as e:
+            self._collection_failed = True
             print(f"[RSS] 抓取失败: {e}")
             return None, None, None, set()
         finally:
@@ -1449,6 +1483,7 @@ class NewsAnalyzer:
                     "published_at": item.published_at,
                     "summary": item.summary,
                     "author": item.author,
+                    "content": item.content,
                     "match_summary": rss_config.get("MATCH_SUMMARY", False),
                 })
 
@@ -1521,7 +1556,8 @@ class NewsAnalyzer:
             return None
 
     def _crawl_web_search_data(
-        self, schedule: Optional[ResolvedSchedule] = None
+        self, schedule: Optional[ResolvedSchedule] = None,
+        *, manual: bool = False, target_id: Optional[str] = None,
     ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]]]:
         """
         执行联网搜索数据采集与按模式整理
@@ -1530,7 +1566,7 @@ class NewsAnalyzer:
             (search_items, search_new_items) 元组，格式为按搜索主题分组的统计列表；
             如果未启用或无结果返回 (None, None)
         """
-        if not self.ctx.web_search_enabled:
+        if not self.ctx.web_search_enabled and not target_id:
             return None, None
 
         ws_config = self.ctx.web_search_config
@@ -1572,6 +1608,8 @@ class NewsAnalyzer:
                 or None
             )
             topics, global_exclude_words, global_exclude_sites = load_search_queries(queries_file)
+            if target_id:
+                topics = [topic for topic in topics if topic.id == target_id]
             if not topics:
                 print("[联网搜索] 未在搜索任务文件中找到有效搜索主题")
                 return None, None
@@ -1579,13 +1617,14 @@ class NewsAnalyzer:
             topics_order = [topic.id for topic in topics]
             self._search_topic_total = len(topics)
             self._search_topic_failed = 0
-            default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
-            frequencies = {topic.id: topic.frequency or default_frequency for topic in topics}
-            collection = CollectionRun(
-                self.storage_manager.data_dir, "search", self.ctx.get_time(), frequencies,
-                scope=str(resolve_search_queries_path(queries_file).resolve()),
-            )
-            topics = [topic for topic in topics if topic.id in collection.due]
+            if not manual:
+                default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+                frequencies = {topic.id: topic.frequency or default_frequency for topic in topics}
+                collection = CollectionRun(
+                    self.storage_manager.data_dir, "search", self.ctx.get_time(), frequencies,
+                    scope=str(resolve_search_queries_path(queries_file).resolve()),
+                )
+                topics = [topic for topic in topics if topic.id in collection.due]
             if skipped := self._search_topic_total - len(topics):
                 print(f"[联网搜索] 本轮跳过 {skipped} 个搜索主题")
             if not topics:
@@ -1610,15 +1649,27 @@ class NewsAnalyzer:
             self._search_topic_failed = len(search_data.failed_ids)
 
             # 在保存前先基于历史库检测新增（支持跨天去重）
-            new_items_dict = self.storage_manager.detect_new_search_items(
-                search_data, dedup_days=dedup_days
+            new_items_dict = (
+                {} if manual else self.storage_manager.detect_new_search_items(search_data, dedup_days=dedup_days)
             )
 
             if self.storage_manager.save_search_data(search_data):
-                collection.record_success(
-                    set(search_data.items) - set(search_data.failed_ids), search_data.date, search_data.crawl_time,
-                )
+                if collection is not None:
+                    collection.record_success(
+                        set(search_data.items) - set(search_data.failed_ids), search_data.date, search_data.crawl_time,
+                    )
                 print("[联网搜索] 数据已保存到存储后端")
+
+                if getattr(self, "_webhook_articles", None) is not None:
+                    for items in search_data.items.values():
+                        for item in items:
+                            self._queue_webhook_article(
+                                item.title, item.url, item.site_name, "search",
+                                item.author, item.summary or item.snippet, item.content,
+                            )
+                if manual:
+                    self._collection_failed |= bool(self._search_topic_failed)
+                    return None, None
 
                 # 记录时间段内已完成一次联网搜索
                 if (
@@ -1634,13 +1685,16 @@ class NewsAnalyzer:
                     search_data, new_items_dict=new_items_dict, topics_order=topics_order, cached_times=collection.cached_times,
                 )
             else:
+                self._collection_failed = True
                 print("[联网搜索] 数据保存失败")
                 return None, None
 
         except FileNotFoundError as e:
+            self._collection_failed = True
             print(f"[联网搜索] 搜索任务文件不存在: {e}")
             return None, None
         except Exception as e:
+            self._collection_failed = True
             print(f"[联网搜索] 抓取失败: {e}")
             if self.ctx.config.get("DEBUG", False):
                 import traceback
@@ -2059,9 +2113,39 @@ class NewsAnalyzer:
 
         return html_file
 
+    def _queue_webhook_article(self, title, url, source, method, author, summary, content) -> None:
+        try:
+            self._webhook_articles.append(article_payload(title, url, source, method, author, summary, content))
+        except ValueError:
+            print("[文章推送] 跳过缺少有效标题、链接或来源的文章")
+
+    def run_manual(self, kind: Optional[str] = None, target_id: Optional[str] = None) -> int:
+        """Collect the selected tasks immediately and send their results to the configured inbox."""
+        config = self.ctx.config
+        self._webhook_articles = []
+        self._collection_failed = False
+        try:
+            if kind in (None, "website"):
+                self._crawl_rss_data(manual=True, target_id=target_id)
+            if kind in (None, "search"):
+                self._crawl_web_search_data(manual=True, target_id=target_id)
+            if not self._rss_source_total and not self._search_topic_total:
+                print("[手动采集] 没有找到可执行的任务")
+                return 1
+            urls = limit_accounts(
+                parse_multi_account_config(config.get("GENERIC_WEBHOOK_URL", "")),
+                config.get("MAX_ACCOUNTS_PER_CHANNEL", 3), "通用Webhook",
+            )
+            success = send_article_webhooks(urls, self._webhook_articles, self.proxy_url)
+            return int(self._collection_failed or not success)
+        finally:
+            self.ctx.cleanup()
+
     def run(self) -> None:
         """执行分析流程"""
         try:
+            if self._webhook_articles is not None:
+                self._webhook_articles.clear()
             if not self._initialize_and_check_config():
                 return
 
@@ -2136,8 +2220,13 @@ def main():
     parser.add_argument("--show-schedule", action="store_true", help="显示当前调度状态")
     parser.add_argument("--doctor", action="store_true", help="运行环境与配置体检")
     parser.add_argument("--test-notification", action="store_true", help="发送测试通知到已配置渠道")
+    collect = parser.add_mutually_exclusive_group()
+    collect.add_argument("--collect-now", action="store_true", help="立即采集所有已启用的网站与搜索主题")
+    collect.add_argument("--collect-channel", metavar="ID", help="立即采集指定 RSS 或网站渠道")
+    collect.add_argument("--collect-topic", metavar="ID", help="立即执行指定联网搜索主题")
 
     args = parser.parse_args()
+    manual = args.collect_now or args.collect_channel or args.collect_topic
 
     debug_mode = False
     try:
@@ -2159,6 +2248,15 @@ def main():
                 raise SystemExit(1)
             return
 
+        if manual:
+            kind = "website" if args.collect_channel else "search" if args.collect_topic else None
+            with collector_slot(config["STORAGE"]["LOCAL"]["DATA_DIR"]) as available:
+                if not available:
+                    print("[手动采集] 已有采集任务在运行")
+                    raise SystemExit(75)
+                analyzer = NewsAnalyzer(config=config)
+                raise SystemExit(analyzer.run_manual(kind, args.collect_channel or args.collect_topic))
+
         version_url = config.get("VERSION_CHECK_URL", "")
         configs_version_url = config.get("CONFIGS_VERSION_CHECK_URL", "")
 
@@ -2167,26 +2265,36 @@ def main():
         if version_url:
             need_update, remote_version = check_all_versions(version_url, configs_version_url)
 
-        analyzer = NewsAnalyzer(config=config)
-
-        if analyzer.is_github_actions and need_update and remote_version:
-            analyzer.update_info = {
-                "current_version": __version__,
-                "remote_version": remote_version,
-            }
-
-        debug_mode = analyzer.ctx.config.get("DEBUG", False)
-        analyzer.run()
+        lock = (
+            collector_slot(config["STORAGE"]["LOCAL"]["DATA_DIR"])
+            if config.get("GENERIC_WEBHOOK_FORMAT") == "articles" else nullcontext(True)
+        )
+        with lock as available:
+            if not available:
+                print("[采集] 已有采集任务在运行，跳过本轮")
+                return
+            analyzer = NewsAnalyzer(config=config)
+            if analyzer.is_github_actions and need_update and remote_version:
+                analyzer.update_info = {
+                    "current_version": __version__,
+                    "remote_version": remote_version,
+                }
+            debug_mode = analyzer.ctx.config.get("DEBUG", False)
+            analyzer.run()
     except FileNotFoundError as e:
         print(f"❌ 配置文件错误: {e}")
         print("\n请确保以下文件存在:")
         print("  • config/config.yaml")
         print("  • config/frequency_words.txt")
         print("\n参考项目文档进行正确配置")
+        if manual:
+            raise SystemExit(1)
     except Exception as e:
         print(f"❌ 程序运行错误: {e}")
         if debug_mode:
             raise
+        if manual:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

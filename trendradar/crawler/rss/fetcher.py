@@ -134,7 +134,7 @@ class RSSFetcher:
                 RSSItem(
                     title=parsed.title, feed_id=feed.id, feed_name=feed.name, url=parsed.url,
                     guid=parsed.guid or "", published_at=parsed.published_at or "",
-                    summary=parsed.summary or "", author=parsed.author or "",
+                    summary=parsed.summary or "", author=parsed.author or "", content=parsed.content,
                     crawl_time=crawl_time, first_time=crawl_time, last_time=crawl_time,
                 )
                 for parsed in parsed_items

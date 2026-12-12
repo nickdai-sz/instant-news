@@ -30,6 +30,7 @@ class ParsedRSSItem:
     summary: Optional[str] = None
     author: Optional[str] = None
     guid: Optional[str] = None
+    content: str = ""
 
 
 class RSSParser:
@@ -178,6 +179,7 @@ class RSSParser:
             summary=summary or None,
             author=author,
             guid=guid,
+            content=self._content_text(item_data.get("content_text")) or self._content_text(item_data.get("content_html"), markup=True),
         )
 
     def _parse_iso_date(self, date_str: str) -> Optional[str]:
@@ -251,6 +253,10 @@ class RSSParser:
         summary = self._parse_summary(entry)
         author = self._parse_author(entry)
         guid = entry.get("id") or url
+        content = next((
+            body for part in (entry.get("content") or [])
+            if (body := self._content_text(part.get("value"), markup=part.get("type") != "text/plain"))
+        ), "")
 
         return ParsedRSSItem(
             title=title,
@@ -259,7 +265,18 @@ class RSSParser:
             summary=summary,
             author=author,
             guid=guid,
+            content=content,
         )
+
+    @staticmethod
+    def _content_text(value: object, markup: bool = False) -> str:
+        if not isinstance(value, str):
+            return ""
+        if markup:
+            value = re.sub(r"<(script|style|noscript)\b[^>]*>.*?</\1\s*>", "", value, flags=re.I | re.S)
+            value = re.sub(r"<(?:br\b[^>]*|/(?:p|div|li|h[1-6]|tr|blockquote)\s*)>", "\n", value, flags=re.I)
+            value = html.unescape(re.sub(r"<[^>]+>", "", value))
+        return "\n".join(line for raw in value.splitlines() if (line := " ".join(raw.split())))
 
     @staticmethod
     def _clean_text(text: str) -> str:

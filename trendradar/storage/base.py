@@ -85,6 +85,7 @@ class RSSItem:
     first_time: str = ""                # 首次抓取时间
     last_time: str = ""                 # 最后抓取时间
     count: int = 1                      # 抓取次数
+    content: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -96,6 +97,7 @@ class RSSItem:
             "published_at": self.published_at,
             "summary": self.summary,
             "author": self.author,
+            "content": self.content,
             "crawl_time": self.crawl_time,
             "first_time": self.first_time,
             "last_time": self.last_time,
@@ -113,6 +115,7 @@ class RSSItem:
             published_at=data.get("published_at", ""),
             summary=data.get("summary", ""),
             author=data.get("author", ""),
+            content=data.get("content", ""),
             crawl_time=data.get("crawl_time", ""),
             first_time=data.get("first_time", ""),
             last_time=data.get("last_time", ""),
@@ -200,6 +203,7 @@ class SearchItem:
     first_time: str = ""                # 首次抓取时间
     last_time: str = ""                 # 最后抓取时间
     count: int = 1                      # 出现次数
+    author: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典"""
@@ -214,6 +218,7 @@ class SearchItem:
             "summary": self.summary,
             "content": self.content,
             "site_name": self.site_name,
+            "author": self.author,
             "site_icon": self.site_icon,
             "published_at": self.published_at,
             "score": self.score,
@@ -239,6 +244,7 @@ class SearchItem:
             summary=data.get("summary", ""),
             content=data.get("content", ""),
             site_name=data.get("site_name", ""),
+            author=data.get("author", ""),
             site_icon=data.get("site_icon", ""),
             published_at=data.get("published_at", ""),
             score=float(data.get("score", 0.0) or 0.0),

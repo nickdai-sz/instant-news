@@ -68,7 +68,7 @@ collection:
 channels_file: "channels.json"         # 渠道清单与站点规则
 
 platforms:
-  enabled: false                        # 能源部署使用 Agent Browser 和联网搜索
+  enabled: false                        # 能源部署使用 RSS、Agent Browser 和联网搜索
   api_url: ""                            # 热榜数据 API 地址（留空使用默认地址）
                                         # 如果你自行部署了 newsnow，填入你的地址，如: https://your-domain.com/api/s
   sources: []                          # 未指定 channels_file 时使用此内联列表
@@ -83,7 +83,7 @@ platforms:
 # max_age_days: 可选，覆盖全局 freshness_filter.max_age_days
 # ===============================================================
 rss:
-  enabled: true                       # 启用当前渠道清单中的 Agent Browser 网站
+  enabled: true                       # 启用渠道清单中的 RSS 和 Agent Browser
   daily_admission: true               # 只收录上海时区当天发布、通过主题和 AI 判断的文章
   admission_max_candidates: 96        # 每轮最多交给模型判断的候选数量
   browser:
@@ -140,7 +140,7 @@ web_search:
                                       # 关注政策、财经等严肃信息建议设 2 或 3
   allow_unknown_authority: true       # 遇到没有权威度评分的网站时是否保留（true=保留，避免误杀刚发布的新闻页）
 
-  need_content: false                 # 是否顺带抓取整篇网页正文（默认 false；普通展示和 AI 分析用自带摘要就够了）
+  need_content: true                  # 请求搜索引擎返回正文，按搜索结果实际提供的字段推送
   notification_show_snippet: false    # 发到飞书/钉钉/微信等消息里时，是否附带一小段摘要（网页版报告始终显示摘要）
 
   # 搜索引擎账号设置（敏感密钥建议放到 .env 或 GitHub Secrets 的 WEB_SEARCH_API_KEY 里）
@@ -304,6 +304,7 @@ notification:
 
     generic_webhook:
       webhook_url: ""                 # 通用 Webhook URL（支持 Discord、Matrix、IFTTT 等）
+      format: "articles"              # 本机收件箱使用逐篇 JSON。report 使用报告模板
       payload_template: ""            # JSON 模板，支持 {title} 和 {content} 占位符
                                       # 示例：{"content": "{content}"}
                                       # 留空则使用默认格式：{"title": "{title}", "content": "{content}"}

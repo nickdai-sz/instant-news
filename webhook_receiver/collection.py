@@ -10,6 +10,7 @@ from yaml.nodes import MappingNode
 from trendradar.core.collection_schedule import validate_frequency
 from trendradar.core.loader import _load_web_search_config, load_collection_frequency
 from trendradar.crawler.search.query_parser import (
+    append_search_topic,
     parse_search_queries_content,
     resolve_search_queries_path,
     update_search_topic_frequency,
@@ -62,6 +63,21 @@ def change_settings(config: Path, payload: dict) -> None:
         updated = update_search_topic_frequency(content, payload["topic_id"], frequency)
         if updated != content:
             replace_config_text(path, updated)
+
+
+def add_search_topic(config: Path, payload: dict) -> dict:
+    name, queries, frequency = payload.get("name"), payload.get("queries"), payload.get("frequency")
+    if payload.keys() - {"kind", "name", "queries", "frequency"} or not isinstance(name, str) or (
+        not isinstance(queries, list) or not all(isinstance(query, str) for query in queries)
+    ):
+        raise ValueError("请填写搜索主题名称和搜索词")
+    with _CONFIG_LOCK:
+        search = _search_config(yaml.safe_load(config.read_bytes()))
+        path = resolve_search_queries_path(search["QUERIES_FILE"]).resolve()
+        content = path.read_bytes().decode("utf-8")
+        updated, topic = append_search_topic(content, name.strip(), [query.strip() for query in queries], frequency)
+        replace_config_text(path, updated)
+    return {"id": topic.id, "name": topic.name, "frequency": topic.frequency}
 
 
 def _mapping_value(mapping: MappingNode, key: str):

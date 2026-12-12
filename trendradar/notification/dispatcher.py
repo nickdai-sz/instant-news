@@ -22,6 +22,7 @@ from trendradar.core.config import (
     validate_paired_configs,
 )
 
+from .articles import send_article_webhooks
 from .senders import (
     send_to_bark,
     send_to_dingtalk,
@@ -370,6 +371,7 @@ class NotificationDispatcher:
         skip_translation: bool = False,
         search_items: Optional[List[Dict]] = None,
         search_new_items: Optional[List[Dict]] = None,
+        article_push: Optional[List[Dict]] = None,
     ) -> Dict[str, bool]:
         """
         分发通知到所有已配置的渠道（支持热榜+RSS+联网搜索合并推送+AI分析+独立展示区）
@@ -480,7 +482,12 @@ class NotificationDispatcher:
             )
 
         # 通用 Webhook
-        if self.config.get("GENERIC_WEBHOOK_URL"):
+        if self.config.get("GENERIC_WEBHOOK_URL") and article_push is not None:
+            urls = parse_multi_account_config(self.config["GENERIC_WEBHOOK_URL"])
+            urls = limit_accounts(urls, self.max_accounts, "通用Webhook")
+            if article_push:
+                results["generic_webhook"] = send_article_webhooks(urls, article_push, proxy_url)
+        elif self.config.get("GENERIC_WEBHOOK_URL"):
             results["generic_webhook"] = self._send_generic_webhook(
                 report_data, report_type, update_info, proxy_url, mode, rss_items, rss_new_items,
                 ai_analysis, display_regions, standalone_data,

@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .dedup import filter_delivery
+from .manual import ManualCollection
 from .provenance import ACQUISITION_METHODS, article_badges, channel_methods
 
 
@@ -19,9 +20,11 @@ DEFAULT_PORT = 8765
 DEFAULT_DATABASE = Path("output/webhook/deliveries.db")
 DEFAULT_CHANNELS = Path("config/channels.json")
 PAGE_SIZE = 20
-MAX_BODY_BYTES = 256 * 1024
+MAX_BODY_BYTES = 2 * 1024 * 1024
 CHANNELS_API = "/api/v1/channels"
 COLLECTION_API = "/api/v1/collection"
+MANUAL_COLLECTION_API = COLLECTION_API + "/run"
+SITE_CHANNEL_KINDS = {"rss", "website"}
 STATIC_DIR = Path(__file__).with_name("static")
 STATIC_ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -68,8 +71,12 @@ class Inbox:
                 for delivery_id, content in db.execute("SELECT id, coalesce(visible_content, content) FROM deliveries"):
                     badges = json.dumps(article_badges(content, methods))
                     db.execute("UPDATE deliveries SET article_badges = ? WHERE id = ?", (badges, delivery_id))
+            if "article" not in columns:
+                db.execute("ALTER TABLE deliveries ADD COLUMN article TEXT")
 
-    def save(self, title: str, content: str, url: str = "", method: str = "") -> tuple[int | None, int, int]:
+    def save(
+        self, title: str, content: str, url: str = "", method: str = "", article: dict | None = None,
+    ) -> tuple[int | None, int, int]:
         received_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         methods = channel_methods(self.channels)
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -79,8 +86,8 @@ class Inbox:
                 return None, accepted, duplicates
             badges = [{"line": None, "method": method}] if url and method else article_badges(content, methods, method)
             cursor = db.execute(
-                "INSERT INTO deliveries (received_at, title, content, article_badges) VALUES (?, ?, ?, ?)",
-                (received_at, title, content, json.dumps(badges)),
+                "INSERT INTO deliveries (received_at, title, content, article_badges, article) VALUES (?, ?, ?, ?, ?)",
+                (received_at, title, content, json.dumps(badges), json.dumps(article, ensure_ascii=False) if article else None),
             )
             return cursor.lastrowid, accepted, duplicates
 
@@ -99,12 +106,15 @@ class Inbox:
             pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(page, pages)
             rows = db.execute(
-                f"""SELECT id, received_at, title, {visible} AS content, article_badges FROM deliveries {where}
+                f"""SELECT id, received_at, title, {visible} AS content, article_badges, article FROM deliveries {where}
                     ORDER BY id DESC LIMIT ? OFFSET ?""",
                 (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
 
-        items = [{**dict(row), "article_badges": json.loads(row["article_badges"])} for row in rows]
+        items = [
+            {**dict(row), "article_badges": json.loads(row["article_badges"]),
+             "article": json.loads(row["article"]) if row["article"] else None} for row in rows
+        ]
         return {"items": items, "total": total, "page": page, "pages": pages}
 
 
@@ -113,6 +123,7 @@ class InboxServer(ThreadingHTTPServer):
         self.inbox = inbox
         self.channels = channels.resolve()
         self.config = (config or Path(os.environ.get("CONFIG_PATH", "config/config.yaml"))).resolve()
+        self.manual_collection = ManualCollection(self.config, self.inbox.path.parent)
         super().__init__(("127.0.0.1", port), InboxHandler)
 
 
@@ -164,6 +175,9 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == COLLECTION_API:
             self._collection_settings()
             return
+        if path == MANUAL_COLLECTION_API:
+            self._json(HTTPStatus.OK, {"job": self.server.manual_collection.status()})
+            return
         if path != "/api/deliveries":
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
             return
@@ -189,7 +203,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         try:
             from trendradar.channels import public_channels
 
-            result = public_channels(self.server.channels, kind="website")
+            result = public_channels(self.server.channels, kinds=SITE_CHANNEL_KINDS)
         except (ImportError, OSError, ValueError):
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法读取渠道清单，请检查项目环境和渠道配置"})
             return
@@ -201,6 +215,9 @@ class InboxHandler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path == CHANNELS_API:
             self._change_channel("add")
+            return
+        if path == MANUAL_COLLECTION_API:
+            self._start_collection()
             return
         if path != "/webhook":
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
@@ -233,6 +250,45 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.FORBIDDEN, {"error": "请从本机渠道清单页面更改配置"})
             return False
         return True
+
+    def _start_collection(self) -> None:
+        if not self._allow_local_edit():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        kind = payload.get("kind")
+        target_id = payload.get("id", "")
+        if kind not in ("all", "rss", "website", "search") or not isinstance(target_id, str) or (
+            kind == "all" and target_id or kind != "all" and not target_id
+        ):
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "请选择全部任务或一个采集渠道"})
+            return
+        try:
+            label = "全部任务"
+            if kind in ("rss", "website"):
+                from trendradar.channels import public_channels
+
+                items = public_channels(self.server.channels, kinds={kind})["items"]
+            elif kind == "search":
+                from .collection import read_settings
+
+                items = read_settings(self.server.config)["search_topics"] or []
+            if kind != "all":
+                item = next((item for item in items if item["id"] == target_id), None)
+                if item is None:
+                    self._json(HTTPStatus.NOT_FOUND, {"error": "采集任务不存在，请刷新清单"})
+                    return
+                label = item["name"]
+            job = self.server.manual_collection.start(self.server.server_port, kind, target_id, label)
+        except (ImportError, OSError, ValueError) as error:
+            self.log_error("手动采集无法启动：%s", type(error).__name__)
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法启动采集，请检查本地配置和运行环境"})
+            return
+        if job is None:
+            self._json(HTTPStatus.CONFLICT, {"error": "已有采集任务在运行"})
+            return
+        self._json(HTTPStatus.ACCEPTED, {"job": job})
 
     def _collection_settings(self, update: bool = False) -> None:
         payload = None
@@ -278,18 +334,26 @@ class InboxHandler(BaseHTTPRequestHandler):
 
         try:
             from trendradar.channels import CatalogError, ChannelConflict, change_channel
+            from yaml import YAMLError
         except ImportError:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法加载渠道配置，请检查项目环境"})
             return
         try:
-            item = change_channel(self.server.channels, operation, channel_id, payload, allowed_kind="website")
+            if operation == "add" and payload.get("kind") == "search":
+                from .collection import add_search_topic
+
+                item = add_search_topic(self.server.config, payload)
+            else:
+                item = change_channel(
+                    self.server.channels, operation, channel_id, payload, allowed_kinds=SITE_CHANNEL_KINDS,
+                )
         except ChannelConflict as error:
             self._json(HTTPStatus.CONFLICT, {"error": str(error)})
             return
         except KeyError:
             self._json(HTTPStatus.NOT_FOUND, {"error": "渠道不存在"})
             return
-        except (CatalogError, OSError) as error:
+        except (CatalogError, OSError, YAMLError) as error:
             self.log_error("渠道配置: %s", error)
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法保存渠道配置，请检查文件格式和写入权限"})
             return
@@ -311,7 +375,7 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.LENGTH_REQUIRED, {"error": "请求需要有效的 Content-Length"})
             return None
         if length > MAX_BODY_BYTES:
-            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "请求正文超过 256 KiB"})
+            self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "请求正文超过 2 MiB"})
             return None
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -326,8 +390,25 @@ class InboxHandler(BaseHTTPRequestHandler):
         payload = self._read_json()
         if payload is None:
             return
+        article = None
         try:
-            title, content, url = payload.get("title"), payload.get("content"), payload.get("url", "")
+            if payload.get("type") == "article":
+                from trendradar.utils.article import article_payload, format_article_text
+
+                required = ("title", "url", "source", "method")
+                optional = ("author", "summary", "content")
+                if any(not isinstance(payload.get(key), str) for key in required) or any(
+                    not isinstance(payload.get(key, ""), str) for key in optional
+                ):
+                    raise ValueError
+                article = article_payload(*(payload[key] for key in required), *(payload.get(key, "") for key in optional))
+                if payload.get("content_truncated") is True and article.get("content"):
+                    article["content_truncated"] = True
+                title, url, method = article["title"], article["url"], article["method"]
+                content = format_article_text(article)
+            else:
+                title, content, url = payload.get("title"), payload.get("content"), payload.get("url", "")
+                method = payload.get("method", "")
             if not isinstance(title, str) or not isinstance(content, str) or not title.strip() or not content.strip():
                 raise ValueError
             title.encode("utf-8")
@@ -335,17 +416,16 @@ class InboxHandler(BaseHTTPRequestHandler):
             if not isinstance(url, str):
                 raise ValueError
             url.encode("utf-8")
-            method = payload.get("method", "")
             if not isinstance(method, str) or (method and method not in ACQUISITION_METHODS):
                 raise ValueError
         except ValueError:
             self._json(HTTPStatus.BAD_REQUEST, {
-                "error": "请求须包含非空的 title 和 content 字符串，url 为可选字符串，method 支持 rss、website、search、hotlist",
+                "error": "报告须包含 title 和 content；文章须包含 title、url、source 和 method",
             })
             return
 
         try:
-            delivery_id, accepted, duplicates = self.server.inbox.save(title, content, url, method)
+            delivery_id, accepted, duplicates = self.server.inbox.save(title, content, url, method, article=article)
         except sqlite3.Error as error:
             self._storage_error(error)
             return

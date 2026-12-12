@@ -2,12 +2,28 @@
 
 import re
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
 
 _INTERVAL = re.compile(r"[1-9][0-9]{0,5}[mhd]")
 _SECONDS = {"m": 60, "h": 3600, "d": 86400}
+
+
+@contextmanager
+def collector_slot(data_dir: str):
+    path = Path(data_dir) / "collection" / "collector.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=0)) as connection:
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            yield False
+        else:
+            yield True
 
 
 def validate_frequency(value: object, field: str) -> str:

@@ -105,11 +105,15 @@ class SQLiteStorageMixin:
 
         if db_type == "rss":
             self._migrate_rss_schema(conn)
+        elif db_type == "search" and "author" not in {
+            row[1] for row in conn.execute("PRAGMA table_info(search_items)")
+        }:
+            conn.execute("ALTER TABLE search_items ADD COLUMN author TEXT DEFAULT ''")
 
         conn.commit()
 
     def _migrate_rss_schema(self, conn: sqlite3.Connection) -> None:
-        """迁移 rss_items 表结构（为已有数据库添加 guid 列）"""
+        """为已有 RSS 数据库补齐新增字段。"""
         cursor = conn.execute("PRAGMA table_info(rss_items)")
         columns = {row[1] for row in cursor.fetchall()}
         if "guid" not in columns:
@@ -118,6 +122,8 @@ class SQLiteStorageMixin:
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_rss_guid_feed
                 ON rss_items(guid, feed_id) WHERE guid != ''
             """)
+        if "content" not in columns:
+            conn.execute("ALTER TABLE rss_items ADD COLUMN content TEXT DEFAULT ''")
 
     # ========================================
     # 新闻数据存储
@@ -889,6 +895,7 @@ class SQLiteStorageMixin:
                                     published_at = ?,
                                     summary = ?,
                                     author = ?,
+                                    content = COALESCE(NULLIF(?, ''), content),
                                     last_crawl_time = ?,
                                     crawl_count = crawl_count + 1,
                                     updated_at = ?
@@ -897,18 +904,18 @@ class SQLiteStorageMixin:
                                   item.url, item.url,
                                   item_guid, item_guid,
                                   item.published_at, item.summary,
-                                  item.author, data.crawl_time, now_str, existing_id))
+                                  item.author, item.content, data.crawl_time, now_str, existing_id))
                             updated_count += 1
                         elif item.url or item_guid:
                             try:
                                 cursor.execute("""
                                     INSERT INTO rss_items
-                                    (title, feed_id, url, guid, published_at, summary, author,
+                                    (title, feed_id, url, guid, published_at, summary, author, content,
                                      first_crawl_time, last_crawl_time, crawl_count,
                                      created_at, updated_at)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                                 """, (item.title, feed_id, item.url, item_guid,
-                                      item.published_at, item.summary, item.author,
+                                      item.published_at, item.summary, item.author, item.content,
                                       data.crawl_time, data.crawl_time, now_str, now_str))
                                 new_count += 1
                             except sqlite3.IntegrityError:
@@ -921,9 +928,10 @@ class SQLiteStorageMixin:
 
             # 记录抓取信息
             cursor.execute("""
-                INSERT OR REPLACE INTO rss_crawl_records
+                INSERT INTO rss_crawl_records
                 (crawl_time, total_items, created_at)
                 VALUES (?, ?, ?)
+                ON CONFLICT(crawl_time) DO UPDATE SET total_items = excluded.total_items
             """, (data.crawl_time, total_items, now_str))
 
             # 记录抓取状态
@@ -981,7 +989,7 @@ class SQLiteStorageMixin:
             cursor.execute("""
                 SELECT i.id, i.title, i.feed_id, f.name as feed_name,
                        i.url, i.published_at, i.summary, i.author,
-                       i.first_crawl_time, i.last_crawl_time, i.crawl_count
+                       i.first_crawl_time, i.last_crawl_time, i.crawl_count, i.content
                 FROM rss_items i
                 LEFT JOIN rss_feeds f ON i.feed_id = f.id
                 ORDER BY i.published_at DESC
@@ -1012,6 +1020,7 @@ class SQLiteStorageMixin:
                     published_at=row[5] or "",
                     summary=row[6] or "",
                     author=row[7] or "",
+                    content=row[11] or "",
                     crawl_time=row[9],
                     first_time=row[8],
                     last_time=row[9],
@@ -1154,7 +1163,7 @@ class SQLiteStorageMixin:
             cursor.execute("""
                 SELECT i.id, i.title, i.feed_id, f.name as feed_name,
                        i.url, i.published_at, i.summary, i.author,
-                       i.first_crawl_time, i.last_crawl_time, i.crawl_count
+                       i.first_crawl_time, i.last_crawl_time, i.crawl_count, i.content
                 FROM rss_items i
                 LEFT JOIN rss_feeds f ON i.feed_id = f.id
                 WHERE i.last_crawl_time = ?
@@ -1186,6 +1195,7 @@ class SQLiteStorageMixin:
                     published_at=row[5] or "",
                     summary=row[6] or "",
                     author=row[7] or "",
+                    content=row[11] or "",
                     crawl_time=row[9],
                     first_time=row[8],
                     last_time=row[9],
@@ -1854,6 +1864,7 @@ class SQLiteStorageMixin:
                                     summary = CASE WHEN ? != '' THEN ? ELSE summary END,
                                     content = CASE WHEN ? != '' THEN ? ELSE content END,
                                     site_name = CASE WHEN ? != '' THEN ? ELSE site_name END,
+                                    author = COALESCE(NULLIF(?, ''), author),
                                     site_icon = CASE WHEN ? != '' THEN ? ELSE site_icon END,
                                     published_at = CASE WHEN ? != '' THEN ? ELSE published_at END,
                                     score = MAX(score, ?),
@@ -1871,6 +1882,7 @@ class SQLiteStorageMixin:
                                 item.summary, item.summary,
                                 item.content, item.content,
                                 item.site_name, item.site_name,
+                                item.author,
                                 item.site_icon, item.site_icon,
                                 item.published_at, item.published_at,
                                 item.score,
@@ -1885,9 +1897,9 @@ class SQLiteStorageMixin:
                             cursor.execute("""
                                 INSERT INTO search_items
                                 (title, topic_id, url, query, provider, snippet, summary, content,
-                                 site_name, site_icon, published_at, score, raw_score, authority,
+                                 site_name, author, site_icon, published_at, score, raw_score, authority,
                                  first_crawl_time, last_crawl_time, crawl_count, created_at, updated_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                             """, (
                                 item.title,
                                 topic_id,
@@ -1898,6 +1910,7 @@ class SQLiteStorageMixin:
                                 item.summary,
                                 item.content,
                                 item.site_name,
+                                item.author,
                                 item.site_icon,
                                 item.published_at,
                                 item.score,
@@ -1915,8 +1928,9 @@ class SQLiteStorageMixin:
             total_items = new_count + updated_count
 
             cursor.execute("""
-                INSERT OR REPLACE INTO search_crawl_records (crawl_time, total_items, created_at)
+                INSERT INTO search_crawl_records (crawl_time, total_items, created_at)
                 VALUES (?, ?, ?)
+                ON CONFLICT(crawl_time) DO UPDATE SET total_items = excluded.total_items
             """, (data.crawl_time, total_items, now_str))
 
             cursor.execute("SELECT id FROM search_crawl_records WHERE crawl_time = ?", (data.crawl_time,))
@@ -1987,6 +2001,7 @@ class SQLiteStorageMixin:
                 summary=row[8] or "",
                 content=row[9] or "",
                 site_name=row[10] or "",
+                author=row[19] or "",
                 site_icon=row[11] or "",
                 published_at=row[12] or "",
                 score=float(row[13] or 0.0),
@@ -2021,7 +2036,7 @@ class SQLiteStorageMixin:
                        i.url, i.query, i.provider, i.snippet, i.summary, i.content,
                        i.site_name, i.site_icon, i.published_at,
                        i.score, i.raw_score, i.authority,
-                       i.first_crawl_time, i.last_crawl_time, i.crawl_count
+                       i.first_crawl_time, i.last_crawl_time, i.crawl_count, i.author
                 FROM search_items i
                 LEFT JOIN search_topics t ON i.topic_id = t.id
                 ORDER BY i.score DESC, i.published_at DESC
@@ -2067,7 +2082,7 @@ class SQLiteStorageMixin:
                        i.url, i.query, i.provider, i.snippet, i.summary, i.content,
                        i.site_name, i.site_icon, i.published_at,
                        i.score, i.raw_score, i.authority,
-                       i.first_crawl_time, i.last_crawl_time, i.crawl_count
+                       i.first_crawl_time, i.last_crawl_time, i.crawl_count, i.author
                 FROM search_items i
                 LEFT JOIN search_topics t ON i.topic_id = t.id
                 WHERE i.last_crawl_time = ?

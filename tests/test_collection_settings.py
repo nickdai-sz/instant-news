@@ -4,7 +4,7 @@ from pathlib import Path
 
 from trendradar.channels import change_channel, load_channels
 from trendradar.crawler.search.query_parser import load_search_queries
-from webhook_receiver.collection import change_settings, read_settings
+from webhook_receiver.collection import add_search_topic, change_settings, read_settings
 
 
 class CollectionSettingsTests(unittest.TestCase):
@@ -24,6 +24,26 @@ class CollectionSettingsTests(unittest.TestCase):
         change_settings(self.config, {"frequency": "6h"})
         self.assertEqual(self.config.read_text(), before.replace('"daily"', '"6h"'))
         self.assertEqual(read_settings(self.config)["default_frequency"], "6h")
+
+    def test_add_search_topic_after_global_filter_preserves_rules_and_line_endings(self):
+        original = "\ufeff[GLOBAL_FILTER]\r\n!广告\r\n"
+        self.queries.write_bytes(original.encode())
+        topic = add_search_topic(self.config, {
+            "kind": "search", "name": "储能政策", "queries": ["新型储能政策", "储能 site:gov.cn"], "frequency": "6h",
+        })
+        self.assertTrue(self.queries.read_bytes().decode().startswith(original))
+        topics, words, _ = load_search_queries(str(self.queries))
+        self.assertEqual(words, ["广告"])
+        self.assertEqual(topics[0].queries, ["新型储能政策", "储能 site:gov.cn"])
+        self.assertEqual(topics[0].id, topic["id"])
+        self.assertEqual(topic["frequency"], "6h")
+
+    def test_add_search_topic_rejects_standalone_directives(self):
+        original = "[Policy]\n电网政策\n"
+        self.queries.write_text(original)
+        with self.assertRaises(ValueError):
+            add_search_topic(self.config, {"kind": "search", "name": "Another", "queries": ["@frequency:1h"]})
+        self.assertEqual(self.queries.read_text(), original)
 
     def test_adds_frequency_to_legacy_config(self):
         for text in ("﻿# 旧配置\r\nweb_search: {}\r\n", "collection:\nweb_search: {}\n", "{web_search: {}}\n"):

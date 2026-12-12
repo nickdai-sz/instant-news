@@ -557,6 +557,13 @@ button.stat-card[data-active="true"] {
   color: var(--muted-foreground);
 }
 
+.channel-queries {
+  min-height: 5.25rem;
+  padding-block: 0.5rem;
+  font: inherit;
+  resize: vertical;
+}
+
 .ui-input:focus-visible {
   outline: none;
   border-color: var(--ring);
@@ -1052,6 +1059,40 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
 .ui-table th.col-right,
 .ui-table td.col-right {
   text-align: right;
+  white-space: nowrap;
+}
+
+.collection-run-status a {
+  margin-inline-start: auto;
+  white-space: nowrap;
+  text-decoration: underline;
+}
+
+.structured-article {
+  overflow-wrap: anywhere;
+}
+
+.structured-article h3 {
+  font-size: 1rem;
+}
+
+.structured-article dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem 0.75rem;
+}
+
+.structured-article dt {
+  color: var(--muted-foreground);
+}
+
+.structured-article dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.structured-article details > p {
+  white-space: pre-wrap;
 }
 
 .ui-table th.col-center,

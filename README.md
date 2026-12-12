@@ -1366,7 +1366,7 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 推送记录在每篇资讯旁展示 RSS、网页爬取、联网搜索或热榜徽标，折叠时可看到该批包含的获取方式。收件时会结合报告区块和渠道配置保存徽标，历史记录在首次升级时补标。
 
-直接推送单篇文章时可加 `url` 和 `method` 字段。`method` 支持 `rss`、`website`、`search` 和 `hotlist`。POST 响应同时返回 `accepted` 和 `duplicates`。整批已收录时返回 HTTP 200，含新文章时返回 HTTP 201。
+本机使用 `notification.channels.generic_webhook.format: articles` 逐篇发送 JSON。`type` 为 `article`，字段包含 `title`、`url`、`source` 和 `method`，来源提供时附上 `author`、`summary` 和 `content`。收件箱把全文折叠展示。`method` 支持 `rss`、`website`、`search` 和 `hotlist`。已收录的文章返回 HTTP 200，新文章返回 HTTP 201。使用 `format: report` 可继续发送通用 Webhook 报告及自定义模板。
 
 收件箱支持 `--port` 和 `--db`。更改端口时，请同时更新 `GENERIC_WEBHOOK_URL`。
 
@@ -1374,11 +1374,15 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 ##### 能源资讯渠道
 
-本机的 [渠道清单](http://127.0.0.1:8765/channels) 显示 Agent Browser 网站和联网搜索主题。网站保存在 [`config/channels.json`](config/channels.json)，可在网页新增、启用、停用和删除；联网搜索主题来自 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有网站时请保留 `id`。
+本机的 [渠道清单](http://127.0.0.1:8765/channels) 管理 RSS、Agent Browser 和联网搜索。RSS 和网站来源保存在 [`config/channels.json`](config/channels.json)。联网搜索主题保存在 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有来源时请保留 `id`。
 
-新增网站时填写名称和发布列表地址。系统生成渠道 ID，来源主页取采集地址所在站点的首页，分类默认为「未分类」。新渠道默认启用，可在清单中停用。
+「新增渠道」按接入方式显示配置字段。RSS 填订阅地址，Agent Browser 填发布列表地址，可选填文章路径规则；联网搜索按行填写搜索词。RSS 和网站来源默认启用，可在清单中停用。
+
+右上角「立即采集全部」运行已启用的所有任务，任务行内「采集」只运行该渠道。手动采集立即执行，复用正常的时效和收录规则，结果发到本机推送记录。按钮会显示执行状态，运行日志位于收件箱数据库目录下的 `manual-collection.log`。
 
 Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接，未标明时区的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则，用 `listing_title_pattern` 筛选混合栏目链接，或在跨时区、日期格式有歧义时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
+
+Agent Browser 从可访问详情页的文章正文区域或 `articleBody` 提取文本。RSS/Atom 使用订阅源提供的内容字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎实际返回的字段。
 
 在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认或单个任务。也可以点击网站或搜索主题所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
 

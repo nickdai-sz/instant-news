@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 with patch.dict(os.environ, {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}):
     from trendradar.__main__ import NewsAnalyzer
     from trendradar.context import AppContext
-    from trendradar.core.collection_schedule import CollectionRun
+    from trendradar.core.collection_schedule import CollectionRun, collector_slot
     from trendradar.crawler.search.query_parser import parse_search_queries_content
     from trendradar.storage.base import RSSData, SearchData
 
@@ -92,9 +92,33 @@ class CollectionScheduleTests(unittest.TestCase):
         self.addCleanup(another_file.close)
         self.assertEqual(another_file.due, {"daily", "free"})
 
+    def test_manual_and_scheduled_collection_share_a_run_slot(self):
+        with collector_slot(self.data_dir) as scheduled:
+            self.assertTrue(scheduled)
+            with collector_slot(self.data_dir) as manual:
+                self.assertFalse(manual)
+        with collector_slot(self.data_dir) as manual:
+            self.assertTrue(manual)
+
     def test_invalid_search_frequency_is_not_sent_as_a_query(self):
         with self.assertRaisesRegex(ValueError, "@frequency"):
             parse_search_queries_content("renewables\n@frequency:0h")
+
+    def test_manual_target_isolated_and_bypasses_daily_frequency(self):
+        feeds = [
+            {"id": "daily", "name": "Daily", "kind": "website", "url": "https://example.org/daily", "enabled": False},
+            {"id": "other", "name": "Other", "kind": "website", "url": "https://example.org/other"},
+        ]
+        analyzer = self.make_analyzer({"RSS": {"ENABLED": True, "FEEDS": feeds}})
+        scheduled = CollectionRun(self.data_dir, "website", self.now, {"daily": "daily"})
+        scheduled.record_success({"daily"}, self.now.date().isoformat(), "10:00")
+        scheduled.close()
+        batch = RSSData(self.now.date().isoformat(), "22:00", {"daily": []})
+        analyzer._collection_failed = False
+        with patch("trendradar.crawler.rss.RSSFetcher", return_value=Mock(fetch_all=Mock(return_value=batch))) as fetcher:
+            analyzer._crawl_rss_data(manual=True, target_id="daily")
+        self.assertEqual([feed.id for feed in fetcher.call_args.kwargs["feeds"]], ["daily"])
+        self.assertFalse(analyzer._collection_failed)
 
     def make_analyzer(self, config):
         analyzer = NewsAnalyzer.__new__(NewsAnalyzer)

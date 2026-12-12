@@ -15,8 +15,13 @@ ARTICLE_BODY_CLASSES = {
     "article_con", "detail-text-content", "trs_editor", "trs_editor_view", "txt-content",
     "pages_content", "textbox", "article-body", "article-content", "post-content",
     "entry-content", "news-content", "news_content", "content-body",
+    "detail-news",
 }
 ARTICLE_BODY_IDS = {"detail", "content", "article", "article-content", "main-content"}
+BODY_TEXT_BOUNDARIES = {
+    "article", "main", "div", "section", "p", "li", "td", "th",
+    "blockquote", "pre", "br", "h1", "h2", "h3", "h4", "h5", "h6",
+}
 ARTICLE_SCHEMA_TYPES = (
     "NewsArticle", "Article", "Report", "BlogPosting", "PressRelease",
     "AnalysisNewsArticle", "ReportageNewsArticle", "TechArticle", "ScholarlyArticle",
@@ -85,6 +90,8 @@ class PublisherPage(HTMLParser):
         self.meta = {}
         self.structured = []
         self.paragraphs = []
+        self.body_blocks = []
+        self._body_text = []
         self.fallback_paragraphs = []
         self.headlines = []
         self.fallback_headlines = []
@@ -110,6 +117,7 @@ class PublisherPage(HTMLParser):
         self._flush_paragraph()
         self._flush_headline()
         self._flush_link()
+        self._flush_body_text()
 
     @property
     def _reading_body(self) -> bool:
@@ -127,6 +135,13 @@ class PublisherPage(HTMLParser):
             target = self.paragraphs if self._paragraph_in_body else self.fallback_paragraphs
             target.append(text)
         self._paragraph = None
+
+    def _flush_body_text(self):
+        if self._body_text:
+            text = " ".join("".join(self._body_text).split())
+            if text:
+                self.body_blocks.append(text)
+            self._body_text.clear()
 
     def _flush_headline(self):
         if self._headline is None:
@@ -180,9 +195,13 @@ class PublisherPage(HTMLParser):
             return
         if self._ignored:
             return
+        if self._reading_body and tag in BODY_TEXT_BOUNDARIES:
+            self._flush_body_text()
 
         if tag == "img" and self._link is not None and values.get("alt"):
             self._link[3].append(values["alt"])
+        if tag == "br" and self._paragraph is not None:
+            self._paragraph.append(" ")
         if tag == "meta":
             key = values.get("property") or values.get("name") or values.get("itemprop")
             if key and values.get("content"):
@@ -266,6 +285,8 @@ class PublisherPage(HTMLParser):
             return
         if self._ignored or tag in VOID_TAGS:
             return
+        if self._reading_body and tag in BODY_TEXT_BOUNDARIES:
+            self._flush_body_text()
         if tag in LABEL_BOUNDARY_TAGS:
             self._pending_label = None
         for idx in range(len(self._tags) - 1, -1, -1):
@@ -287,6 +308,8 @@ class PublisherPage(HTMLParser):
             self._paragraph.append(data)
         if not self._outside_chrome:
             return
+        if self._reading_body and self._headline is None:
+            self._body_text.append(data)
         cleaned = data.replace("\xa0", " ").strip()
         if not cleaned:
             return
@@ -427,6 +450,12 @@ def parse_article_with_reason(
             return None, "缺少发布日期"
         return None, f"日期无法解析({non_empty_dates[0][:32]})"
 
+    content = next((
+        value.strip() for entry in metadata
+        if isinstance(value := entry.get("articleBody"), str) and value.strip()
+    ), "")
+    if not content and page.saw_body:
+        content = "\n\n".join(p for p in page.body_blocks if p != title)
     paragraphs = page.paragraphs if page.saw_body else page.fallback_paragraphs
     summary = _first_clean_text(
         *(item.get("description") for item in metadata),
@@ -436,6 +465,8 @@ def parse_article_with_reason(
     if summary_from_body or not summary or summary.startswith(title) or len(summary) < _min_summary_length(summary):
         body_summary = next((p for p in paragraphs if len(p) >= _min_summary_length(p) and p != title), "")
         summary = body_summary or (summary if not summary_from_body else "")
+        if not summary and content:
+            summary = next((block for block in content.splitlines() if len(block) >= _min_summary_length(block)), "")
     if not summary:
         return None, "缺少摘要"
 
@@ -452,7 +483,7 @@ def parse_article_with_reason(
     author = author or _first_clean_text(page.meta.get("author"), page.labelled_author)
     if author:
         author = author[:120]
-    return ParsedRSSItem(title, url, published_at, summary[:500], author or None, url), ""
+    return ParsedRSSItem(title, url, published_at, summary[:500], author or None, url, content), ""
 
 
 def parse_article(

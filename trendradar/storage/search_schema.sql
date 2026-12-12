@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS search_items (
     summary TEXT DEFAULT '',                  -- 长摘要（用于 AI 分析）
     content TEXT DEFAULT '',                  -- 完整正文 Markdown（可选）
     site_name TEXT DEFAULT '',                -- 来源站点名称
+    author TEXT DEFAULT '',                   -- 来源提供的作者
     site_icon TEXT DEFAULT '',                -- 来源站点图标 URL
     published_at TEXT DEFAULT '',             -- 发布时间（ISO / RFC3339）
     score REAL DEFAULT 0.0,                   -- 归一化质量评分（0.0 ~ 1.0）

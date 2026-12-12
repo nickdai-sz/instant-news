@@ -152,6 +152,45 @@ function appendStyledSpan(container, text) {
   if (cleaned) container.append(cleaned);
 }
 
+function renderArticle(article) {
+  const section = document.createElement('section');
+  section.className = 'structured-article';
+  const heading = document.createElement('h3');
+  const url = safeHttpUrl(article.url);
+  if (url) {
+    const link = document.createElement('a');
+    link.className = 'body-article-link';
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = article.title;
+    heading.append(link);
+  } else {
+    heading.textContent = article.title;
+  }
+  section.append(heading);
+  const metadata = document.createElement('dl');
+  for (const [label, value] of [['URL', article.url], ['来源', article.source], ['作者', article.author], ['摘要', article.summary]]) {
+    if (!value) continue;
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const detail = document.createElement('dd');
+    detail.textContent = value;
+    metadata.append(term, detail);
+  }
+  section.append(metadata);
+  if (article.content) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = article.content_truncated ? '正文（已截断）' : '全文';
+    const text = document.createElement('p');
+    text.textContent = article.content;
+    details.append(summary, text);
+    section.append(details);
+  }
+  return section;
+}
+
 function renderContent(record, item) {
   const annotations = (item.article_badges ?? []).filter(({method}) => methodLabels.has(method));
   const summaryBadges = record.querySelector('.record-badges');
@@ -172,8 +211,9 @@ function renderContent(record, item) {
   const rawPre = record.querySelector('.record-raw');
   rawPre.textContent = item.content;
 
-  const lines = item.content.split('\n');
+  const lines = item.article ? [] : item.content.split('\n');
   const fragment = document.createDocumentFragment();
+  if (item.article) fragment.append(renderArticle(item.article));
   let inHeaderMeta = true;
 
   lines.forEach((rawLine, index) => {

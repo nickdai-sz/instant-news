@@ -96,10 +96,10 @@ def _check_url(url: object, channel_id: str) -> SplitResult:
     return parts
 
 
-def public_channels(path: Path, *, kind: str | None = None) -> dict:
+def public_channels(path: Path, *, kinds: set[str] | None = None) -> dict:
     return {
         "version": 1,
-        "items": [_public_channel(item) for item in load_channels(path) if kind is None or item["kind"] == kind],
+        "items": [_public_channel(item) for item in load_channels(path) if kinds is None or item["kind"] in kinds],
     }
 
 
@@ -112,7 +112,7 @@ def _public_channel(channel: dict) -> dict:
 
 def change_channel(
     path: Path, operation: str, channel_id: str = "", payload: dict | None = None,
-    *, allowed_kind: str | None = None,
+    *, allowed_kinds: set[str] | None = None,
 ) -> dict:
     """Validate the complete catalog and replace it atomically after a local edit."""
     with _WRITE_LOCK:
@@ -127,10 +127,10 @@ def change_channel(
             if not isinstance(payload, dict) or payload.keys() - CREATE_FIELDS:
                 raise ValueError("请提交有效的渠道字段")
             kind = payload.get("kind")
-            if allowed_kind is not None and kind != allowed_kind:
-                raise ValueError("渠道清单支持新增 Agent Browser 网站")
             if not isinstance(kind, str) or kind not in EDITABLE_KINDS:
                 raise ValueError("可新增 RSS 或 Agent Browser 渠道")
+            if allowed_kinds is not None and kind not in allowed_kinds:
+                raise ValueError("该接入方式不可添加到渠道清单")
             if kind == "rss" and payload.keys() & WEBSITE_FIELDS:
                 raise ValueError("RSS 渠道使用订阅地址，网页提取规则仅适用于 Agent Browser")
             record = {key: value.strip() if isinstance(value, str) else value for key, value in payload.items()}
@@ -154,7 +154,7 @@ def change_channel(
             if index is None:
                 raise KeyError(channel_id)
             record = records[index]
-            if allowed_kind is not None and record["kind"] != allowed_kind:
+            if allowed_kinds is not None and record["kind"] not in allowed_kinds:
                 raise KeyError(channel_id)
             if operation == "delete":
                 records.pop(index)

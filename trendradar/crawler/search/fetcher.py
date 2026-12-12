@@ -238,6 +238,8 @@ class WebSearchFetcher:
                 item.content = existing.content
             if not item.site_name and existing.site_name:
                 item.site_name = existing.site_name
+            if not item.author:
+                item.author = existing.author
             if not item.site_icon and existing.site_icon:
                 item.site_icon = existing.site_icon
             if item.authority < 0 <= existing.authority:
@@ -254,6 +256,8 @@ class WebSearchFetcher:
                 existing.content = item.content
             if not existing.site_name and item.site_name:
                 existing.site_name = item.site_name
+            if not existing.author:
+                existing.author = item.author
             if not existing.site_icon and item.site_icon:
                 existing.site_icon = item.site_icon
             if existing.authority < 0 <= item.authority:

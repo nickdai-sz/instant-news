@@ -276,6 +276,43 @@ def update_search_topic_frequency(content: str, topic_id: str, frequency: Option
     return bom + "".join(blocks)
 
 
+def append_search_topic(content: str, name: str, queries: list[str], frequency: Optional[str]) -> tuple[str, SearchTopicConfig]:
+    """Append a topic while preserving existing formatting and search rules."""
+    if not name or name.upper() in _SECTION_HEADERS or any(char in name for char in "[]\r\n"):
+        raise ValueError("请填写有效的搜索主题名称")
+    if not queries or any(not query or len(query.splitlines()) != 1 for query in queries):
+        raise ValueError("请填写搜索词，每行一条")
+    if frequency is not None:
+        validate_frequency(frequency, "采集频率")
+
+    base = content.removeprefix("\ufeff")
+    existing, words, sites = parse_search_queries_content(base)
+    if any(topic.name.casefold() == name.casefold() for topic in existing):
+        raise ValueError("已有同名搜索主题")
+
+    match = re.search(_LINE_BREAK, content)
+    newline = match[0] if match else "\n"
+    separator = newline * 2
+    prefix = base.rstrip("\r\n") + separator if base.strip() else base
+    lines = [f"[{name}]", *dict.fromkeys(queries)]
+    if frequency is not None:
+        lines.append(f"@frequency:{frequency}")
+    block = newline.join(lines) + newline
+    updated = prefix + block
+    parsed, new_words, new_sites = parse_search_queries_content(updated)
+    if len(parsed) == len(existing):
+        updated = prefix + "[SEARCH_TOPICS]" + separator + block
+        parsed, new_words, new_sites = parse_search_queries_content(updated)
+    if (
+        len(parsed) != len(existing) + 1 or parsed[:-1] != existing or parsed[-1].name != name
+        or parsed[-1].queries != list(dict.fromkeys(queries)) or parsed[-1].frequency != frequency
+        or (new_words, new_sites) != (words, sites)
+    ):
+        raise ValueError("搜索词包含独立的配置指令，请每行填写一条搜索语句")
+    bom = "\ufeff" if content.startswith("\ufeff") else ""
+    return bom + updated, parsed[-1]
+
+
 def load_search_queries(
     queries_file: Optional[str] = None,
 ) -> Tuple[List[SearchTopicConfig], List[str], List[str]]:

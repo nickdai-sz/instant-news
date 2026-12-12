@@ -2,6 +2,7 @@ const THEME_KEY = 'trendradar-theme';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const channelApi = '/api/v1/channels';
 const collectionApi = '/api/v1/collection';
+const runApi = `${collectionApi}/run`;
 
 const table = document.querySelector('#channels');
 const tableEmpty = document.querySelector('#table-empty');
@@ -10,24 +11,28 @@ const tableEmptyDesc = document.querySelector('#table-empty-desc');
 const channelStatus = document.querySelector('#status');
 const pageError = document.querySelector('#page-error');
 const pageErrorText = document.querySelector('#page-error-text');
-const refreshChannels = document.querySelector('#refresh');
-const refreshIcon = document.querySelector('#refresh-icon');
 const addChannel = document.querySelector('#add-channel');
 const editFrequencies = document.querySelector('#edit-frequencies');
+const collectAll = document.querySelector('#collect-all');
+const collectionRunStatus = document.querySelector('#collection-run-status');
+const collectionRunMessage = document.querySelector('#collection-run-message');
+const collectionRunResults = document.querySelector('#collection-run-results');
 
 const statTotal = document.querySelector('#stat-total');
 const statTotalSub = document.querySelector('#stat-total-sub');
-const statEnabled = document.querySelector('#stat-enabled');
-const statEnabledSub = document.querySelector('#stat-enabled-sub');
+const statRss = document.querySelector('#stat-rss');
+const statRssSub = document.querySelector('#stat-rss-sub');
 const statWebsite = document.querySelector('#stat-website');
 const statWebsiteSub = document.querySelector('#stat-website-sub');
 const statSearch = document.querySelector('#stat-search');
 const statSearchSub = document.querySelector('#stat-search-sub');
 
-const statCardAll = document.querySelector('#stat-card-all');
-const statCardEnabled = document.querySelector('#stat-card-enabled');
-const statCardWebsite = document.querySelector('#stat-card-website');
-const statCardSearch = document.querySelector('#stat-card-search');
+const modeCards = {
+  all: document.querySelector('#stat-card-all'),
+  rss: document.querySelector('#stat-card-rss'),
+  website: document.querySelector('#stat-card-website'),
+  search: document.querySelector('#stat-card-search'),
+};
 
 const statusTabs = Array.from(document.querySelectorAll('#status-tabs .ui-tab'));
 const tabCounts = {
@@ -50,8 +55,14 @@ const kindOptions = Array.from(kindMenu.querySelectorAll('.ui-select-item'));
 
 const dialog = document.querySelector('#channel-dialog');
 const form = document.querySelector('#channel-form');
+const channelKind = document.querySelector('#channel-kind');
 const nameInput = document.querySelector('#channel-name');
+const rssUrlInput = document.querySelector('#channel-rss-url');
+const rssMaxInput = document.querySelector('#channel-rss-max');
 const urlInput = document.querySelector('#channel-url');
+const articlePathInput = document.querySelector('#channel-article-path');
+const channelQueries = document.querySelector('#channel-queries');
+const channelFrequencyField = document.querySelector('#channel-frequency-field');
 const channelFrequency = document.querySelector('#channel-frequency');
 const closeDialogBtn = document.querySelector('#close-channel-dialog');
 const cancelChannel = document.querySelector('#cancel-channel');
@@ -85,6 +96,7 @@ const themeToggle = document.querySelector('#theme-toggle');
 const themeMeta = document.querySelector('meta[name="theme-color"]');
 
 const channelKinds = {
+  rss: 'RSS',
   website: 'Agent Browser',
   search: '联网搜索',
 };
@@ -99,6 +111,10 @@ let busy = false;
 let collectionSettings = null;
 let frequencyTasks = new Map();
 let selectedFrequencyTarget = '';
+let manualJob = null;
+let manualStarting = false;
+let manualPoll = 0;
+let manualPollVersion = 0;
 
 function applyTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
@@ -197,9 +213,8 @@ async function requestJson(path = channelApi, method = 'GET', data) {
   return result;
 }
 
-function setBusy(value, spinning = false) {
+function setBusy(value) {
   busy = value;
-  refreshChannels.disabled = value;
   addChannel.disabled = value;
   editFrequencies.disabled = value;
   saveChannel.disabled = value;
@@ -212,9 +227,64 @@ function setBusy(value, spinning = false) {
   frequencyTarget.disabled = value || !frequencyTasks.size;
   frequencyValue.disabled = value || !frequencyTasks.size;
   frequencyCustom.disabled = value || frequencyValue.value !== 'custom';
-  refreshIcon.classList.toggle('ui-spin', value && spinning);
   for (const control of table.querySelectorAll('button')) {
     control.disabled = value;
+  }
+  syncManualControls();
+}
+
+function syncManualControls() {
+  const running = manualStarting || manualJob?.state === 'running';
+  collectAll.disabled = busy || running;
+  for (const button of table.querySelectorAll('[data-collect]')) {
+    button.disabled = busy || running;
+  }
+}
+
+function showManualJob(job) {
+  manualJob = job;
+  syncManualControls();
+  collectionRunStatus.hidden = !job;
+  if (!job) return;
+  const labels = {
+    running: '正在采集和推送',
+    finished: '采集完成',
+    busy: '已有采集任务在运行，请稍后重试',
+    failed: '部分或全部采集失败，请检查本地采集日志',
+  };
+  collectionRunMessage.textContent = `${job.label} · ${labels[job.state]}`;
+  collectionRunResults.hidden = job.state !== 'finished' && job.state !== 'failed';
+}
+
+async function pollManualJob() {
+  clearTimeout(manualPoll);
+  const version = ++manualPollVersion;
+  try {
+    const {job} = await requestJson(runApi);
+    if (version !== manualPollVersion || manualStarting) return;
+    showManualJob(job);
+  } catch {
+    if (version !== manualPollVersion) return;
+    if (manualJob?.state === 'running') collectionRunMessage.textContent = '暂时无法读取采集状态，正在重试';
+  }
+  if (manualJob?.state === 'running') manualPoll = setTimeout(pollManualJob, 1500);
+}
+
+async function startManualCollection(kind, id = '') {
+  if (busy || manualStarting || manualJob?.state === 'running') return;
+  manualStarting = true;
+  manualPollVersion++;
+  clearTimeout(manualPoll);
+  syncManualControls();
+  try {
+    const {job} = await requestJson(runApi, 'POST', id ? {kind, id} : {kind});
+    showManualJob(job);
+  } catch (error) {
+    showToast(error.message, 'destructive');
+  } finally {
+    manualStarting = false;
+    syncManualControls();
+    pollManualJob();
   }
 }
 
@@ -240,15 +310,17 @@ function renderSkeleton() {
 function updateStats() {
   const total = allItems.length;
   const enabled = allItems.filter(item => item.enabled).length;
+  const rssItems = allItems.filter(item => item.kind === 'rss');
   const webItems = allItems.filter(item => item.kind === 'website');
   const webEnabled = webItems.filter(item => item.enabled).length;
-  const searchTotal = total - webItems.length;
-  const searchEnabled = enabled - webEnabled;
+  const rssEnabled = rssItems.filter(item => item.enabled).length;
+  const searchTotal = total - webItems.length - rssItems.length;
+  const searchEnabled = enabled - webEnabled - rssEnabled;
 
   statTotal.textContent = String(total);
-  statTotalSub.textContent = `网站 ${webItems.length} · 搜索 ${searchTotal}`;
-  statEnabled.textContent = String(enabled);
-  statEnabledSub.textContent = `网站 ${webEnabled} · 搜索 ${searchEnabled}`;
+  statTotalSub.textContent = `${enabled} 个已启用`;
+  statRss.textContent = String(rssItems.length);
+  statRssSub.textContent = `${rssEnabled} 个已启用`;
   statWebsite.textContent = String(webItems.length);
   statWebsiteSub.textContent = `${webEnabled} 个已启用`;
   statSearch.textContent = searchCatalogReady ? String(searchTotal) : '—';
@@ -258,10 +330,9 @@ function updateStats() {
   tabCounts.enabled.textContent = String(enabled);
   tabCounts.disabled.textContent = String(total - enabled);
 
-  statCardAll.dataset.active = String(stateFilter === 'all' && kindFilter === 'all');
-  statCardEnabled.dataset.active = String(stateFilter === 'enabled' && kindFilter === 'all');
-  statCardWebsite.dataset.active = String(kindFilter === 'website' && stateFilter === 'all');
-  statCardSearch.dataset.active = String(kindFilter === 'search' && stateFilter === 'all');
+  for (const [mode, card] of Object.entries(modeCards)) {
+    card.dataset.active = String(kindFilter === mode && stateFilter === 'all');
+  }
 }
 
 function syncFilterControls() {
@@ -350,15 +421,20 @@ function renderTable() {
     kindBadge.textContent = channelKinds[item.kind];
     row.insertCell().append(kindBadge);
 
-    const frequencyButton = document.createElement('button');
-    frequencyButton.type = 'button';
-    frequencyButton.className = 'ui-btn';
-    frequencyButton.dataset.variant = 'outline';
-    frequencyButton.dataset.size = 'xs';
-    frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认';
-    frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
-    frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
-    row.insertCell().append(frequencyButton);
+    const frequencyCell = row.insertCell();
+    if (item.kind === 'rss') {
+      frequencyCell.textContent = '随采集运行';
+    } else {
+      const frequencyButton = document.createElement('button');
+      frequencyButton.type = 'button';
+      frequencyButton.className = 'ui-btn';
+      frequencyButton.dataset.variant = 'outline';
+      frequencyButton.dataset.size = 'xs';
+      frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认';
+      frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
+      frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
+      frequencyCell.append(frequencyButton);
+    }
 
     // 状态
     const statusBadge = document.createElement('span');
@@ -375,6 +451,16 @@ function renderTable() {
     switchCell.className = 'col-center';
     const actionCell = row.insertCell();
     actionCell.className = 'col-right';
+    const collect = document.createElement('button');
+    collect.type = 'button';
+    collect.className = 'ui-btn';
+    collect.dataset.variant = 'outline';
+    collect.dataset.size = 'xs';
+    collect.dataset.collect = '';
+    collect.textContent = '采集';
+    collect.setAttribute('aria-label', `立即采集 ${item.name}`);
+    collect.addEventListener('click', () => startManualCollection(item.kind, item.id));
+    actionCell.append(collect);
     rows.append(row);
     if (item.kind === 'search') {
       const globalControl = document.createElement('span');
@@ -421,13 +507,14 @@ function renderTable() {
   }
 
   table.replaceChildren(rows);
+  syncManualControls();
 
   const showEmpty = visible.length === 0;
   tableEmpty.hidden = !showEmpty;
   if (showEmpty) {
     tableEmptyTitle.textContent = allItems.length === 0 ? '暂无采集渠道' : '没有匹配的渠道';
     tableEmptyDesc.textContent = allItems.length === 0
-      ? '点击右上角「新增网站」添加 Agent Browser 来源。'
+      ? '通过「新增渠道」添加 RSS 订阅、网站或搜索主题。'
       : '尝试调整状态标签、接入方式或搜索关键词。';
     resetFiltersBtn.hidden = !isFiltered;
   }
@@ -447,7 +534,7 @@ async function fetchCatalog() {
   ]);
   searchCatalogReady = Array.isArray(settings?.search_topics);
   allItems = [
-    ...items.filter(item => item.kind === 'website'),
+    ...items.filter(item => item.kind === 'website' || item.kind === 'rss'),
     ...(settings?.search_topics ?? []).map(topic => ({
       ...topic, kind: 'search', category: '搜索主题', enabled: settings.search_enabled,
     })),
@@ -456,8 +543,8 @@ async function fetchCatalog() {
   renderTable();
 }
 
-async function refresh(showFeedback = false) {
-  setBusy(true, true);
+async function loadCatalog() {
+  setBusy(true);
   showPageError();
   channelStatus.textContent = '正在读取渠道…';
   if (!allItems.length) {
@@ -466,7 +553,6 @@ async function refresh(showFeedback = false) {
   }
   try {
     await fetchCatalog();
-    if (showFeedback) showToast('渠道清单已刷新');
   } catch {
     if (!allItems.length) table.replaceChildren();
     channelStatus.textContent = '渠道清单加载失败';
@@ -495,7 +581,13 @@ async function editChannel(path, method, data, message) {
     setBusy(false);
     return;
   }
-  if (method === 'POST') dialog.close();
+  if (method === 'POST') {
+    dialog.close();
+    kindFilter = data.kind;
+    stateFilter = 'all';
+    searchTerm = '';
+    searchInput.value = '';
+  }
   if (method === 'DELETE') {
     pendingDelete = null;
     deleteDialog.close();
@@ -504,10 +596,30 @@ async function editChannel(path, method, data, message) {
   try {
     await fetchCatalog();
   } catch {
-    showPageError(`${message}，但刷新清单失败，请点击「刷新清单」重试。`);
+    showPageError(`${message}，请重新加载页面查看最新清单。`);
   } finally {
     setBusy(false);
   }
+}
+
+function updateChannelForm() {
+  const kind = channelKind.value;
+  for (const [type, fieldset] of [
+    ['rss', '#channel-rss-fields'], ['website', '#channel-website-fields'], ['search', '#channel-search-fields'],
+  ]) {
+    const group = form.querySelector(fieldset);
+    group.hidden = kind !== type;
+    for (const input of group.querySelectorAll('input, textarea')) {
+      input.disabled = group.hidden;
+    }
+  }
+  rssUrlInput.required = kind === 'rss';
+  urlInput.required = kind === 'website';
+  channelQueries.required = kind === 'search';
+  channelFrequencyField.hidden = kind === 'rss';
+  channelFrequency.disabled = kind === 'rss';
+  nameInput.placeholder = {rss: '例如：机构公告订阅', website: '例如：国际能源署 IEA', search: '例如：储能政策'}[kind];
+  showFormError();
 }
 
 function frequencyLabel(value) {
@@ -807,33 +919,14 @@ for (const tab of statusTabs) {
   });
 }
 
-statCardAll.addEventListener('click', () => {
-  stateFilter = 'all';
-  kindFilter = 'all';
-  syncFilterControls();
-  renderTable();
-});
-
-statCardEnabled.addEventListener('click', () => {
-  stateFilter = 'enabled';
-  kindFilter = 'all';
-  syncFilterControls();
-  renderTable();
-});
-
-statCardWebsite.addEventListener('click', () => {
-  stateFilter = 'all';
-  kindFilter = 'website';
-  syncFilterControls();
-  renderTable();
-});
-
-statCardSearch.addEventListener('click', () => {
-  stateFilter = 'all';
-  kindFilter = 'search';
-  syncFilterControls();
-  renderTable();
-});
+for (const [mode, card] of Object.entries(modeCards)) {
+  card.addEventListener('click', () => {
+    stateFilter = 'all';
+    kindFilter = mode;
+    syncFilterControls();
+    renderTable();
+  });
+}
 
 // Search
 searchInput.addEventListener('input', () => {
@@ -854,7 +947,7 @@ resetFiltersBtn.addEventListener('click', resetFilters);
 footerResetBtn.addEventListener('click', resetFilters);
 
 // Dialogs & Actions
-refreshChannels.addEventListener('click', () => refresh(true));
+collectAll.addEventListener('click', () => startManualCollection('all'));
 editFrequencies.addEventListener('click', () => openFrequencyDialog());
 frequencyTarget.addEventListener('focus', () => {
   if (frequencyTargetPopup.hidden) frequencyTarget.select();
@@ -882,10 +975,12 @@ frequencyDialog.addEventListener('click', event => {
 
 addChannel.addEventListener('click', () => {
   form.reset();
-  showFormError();
+  if (kindFilter !== 'all') channelKind.value = kindFilter;
+  updateChannelForm();
   dialog.showModal();
-  nameInput.focus();
+  channelKind.focus();
 });
+channelKind.addEventListener('change', updateChannelForm);
 
 cancelChannel.addEventListener('click', () => dialog.close());
 closeDialogBtn.addEventListener('click', () => dialog.close());
@@ -898,10 +993,18 @@ form.addEventListener('submit', event => {
   event.preventDefault();
   const data = {
     name: nameInput.value.trim(),
-    kind: 'website',
-    url: urlInput.value.trim(),
+    kind: channelKind.value,
   };
-  if (channelFrequency.value.trim()) {
+  if (data.kind === 'rss') {
+    data.url = rssUrlInput.value.trim();
+    if (rssMaxInput.value !== '') data.max_items = Number(rssMaxInput.value);
+  } else if (data.kind === 'website') {
+    data.url = urlInput.value.trim();
+    if (articlePathInput.value.trim()) data.article_path = articlePathInput.value.trim();
+  } else {
+    data.queries = channelQueries.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  }
+  if (data.kind !== 'rss' && channelFrequency.value.trim()) {
     data.frequency = channelFrequency.value.trim();
   }
   editChannel(channelApi, 'POST', data, `已新增「${data.name}」`);
@@ -949,4 +1052,5 @@ document.addEventListener('keydown', event => {
 });
 
 initTheme();
-refresh();
+loadCatalog();
+pollManualJob();

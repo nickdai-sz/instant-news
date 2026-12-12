@@ -490,6 +490,7 @@ class DeepSeekSearchProvider(BaseSearchProvider):
                     summary=str(entry.get("summary") or "").strip(),
                     content=str(entry.get("content") or "").strip(),
                     site_name=site_name,
+                    author=entry["author"].strip() if isinstance(entry.get("author"), str) else "",
                     site_icon=str(entry.get("site_icon") or "").strip(),
                     published_at=str(entry.get("date") or "").strip(),
                     score=score,
