@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import secrets
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -30,6 +31,8 @@ STATIC_ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/channels": ("channels.html", "text/html; charset=utf-8"),
     "/channels.js": ("channels.js", "text/javascript; charset=utf-8"),
+    "/channel-controls.min.js": ("channel-controls.min.js", "text/javascript; charset=utf-8"),
+    "/channel-controls.css": ("channel-controls.css", "text/css; charset=utf-8"),
     "/inbox.css": ("inbox.css", "text/css; charset=utf-8"),
     "/inbox.js": ("inbox.js", "text/javascript; charset=utf-8"),
 }
@@ -131,16 +134,16 @@ class InboxHandler(BaseHTTPRequestHandler):
     server: InboxServer
     timeout = 15
 
-    def _send(self, status: HTTPStatus, content_type: str, body: bytes) -> None:
+    def _send(self, status: HTTPStatus, content_type: str, body: bytes, *, style_nonce: str = "") -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-        )
+        policy = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        if style_nonce:
+            policy += f"; style-src 'self' 'nonce-{style_nonce}'"
+        self.send_header("Content-Security-Policy", policy)
         self.end_headers()
         self.wfile.write(body)
 
@@ -167,7 +170,12 @@ class InboxHandler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path in STATIC_ROUTES:
             filename, content_type = STATIC_ROUTES[path]
-            self._send(HTTPStatus.OK, content_type, (STATIC_DIR / filename).read_bytes())
+            body = (STATIC_DIR / filename).read_bytes()
+            style_nonce = ""
+            if path == "/channels":
+                style_nonce = secrets.token_urlsafe(24)
+                body = body.replace(b"__CHANNEL_STYLE_NONCE__", style_nonce.encode("ascii"))
+            self._send(HTTPStatus.OK, content_type, body, style_nonce=style_nonce)
             return
         if path == CHANNELS_API:
             self._get_channels()
@@ -176,7 +184,7 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._collection_settings()
             return
         if path == MANUAL_COLLECTION_API:
-            self._json(HTTPStatus.OK, {"job": self.server.manual_collection.status()})
+            self._json(HTTPStatus.OK, self.server.manual_collection.status())
             return
         if path != "/api/deliveries":
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
@@ -280,15 +288,15 @@ class InboxHandler(BaseHTTPRequestHandler):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "采集任务不存在，请刷新清单"})
                     return
                 label = item["name"]
-            job = self.server.manual_collection.start(self.server.server_port, kind, target_id, label)
+            status = self.server.manual_collection.start(self.server.server_port, kind, target_id, label)
         except (ImportError, OSError, ValueError) as error:
             self.log_error("手动采集无法启动：%s", type(error).__name__)
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法启动采集，请检查本地配置和运行环境"})
             return
-        if job is None:
-            self._json(HTTPStatus.CONFLICT, {"error": "已有采集任务在运行"})
+        if status is None:
+            self._json(HTTPStatus.CONFLICT, {"error": "该采集任务已在执行或与当前任务重叠"})
             return
-        self._json(HTTPStatus.ACCEPTED, {"job": job})
+        self._json(HTTPStatus.ACCEPTED, status)
 
     def _collection_settings(self, update: bool = False) -> None:
         payload = None

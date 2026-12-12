@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
+  <meta name="channel-style-nonce" content="__CHANNEL_STYLE_NONCE__">
   <title>TrendRadar · 渠道清单</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/inbox.css">
-  <script src="/channels.js" defer></script>
+  <link rel="stylesheet" href="/channel-controls.css">
+  <script type="module" src="/channels.js"></script>
 </head>
 <body>
   <header class="app-header">
@@ -168,32 +170,7 @@
           </span>
         </div>
 
-        <div class="ui-select" id="kind-select">
-          <button type="button" class="ui-select-trigger" id="kind-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="kind-select-menu" aria-label="按接入方式筛选">
-            <span id="kind-select-label">全部方式</span>
-            <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 9 6 6 6-6"/>
-            </svg>
-          </button>
-          <div class="ui-select-content" id="kind-select-menu" role="listbox" hidden>
-            <button type="button" class="ui-select-item" role="option" data-value="all" aria-selected="true">
-              <span>全部方式</span>
-              <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-            <button type="button" class="ui-select-item" role="option" data-value="rss" aria-selected="false">
-              <span>RSS</span>
-              <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-            <button type="button" class="ui-select-item" role="option" data-value="website" aria-selected="false">
-              <span>Agent Browser</span>
-              <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-            <button type="button" class="ui-select-item" role="option" data-value="search" aria-selected="false">
-              <span>联网搜索</span>
-              <svg class="ui-icon ui-icon-xs ui-select-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-          </div>
-        </div>
+        <div id="kind-select"></div>
       </div>
     </section>
 
@@ -215,7 +192,7 @@
               <th scope="col">采集频率</th>
               <th scope="col">状态</th>
               <th scope="col" class="col-center">启用</th>
-              <th scope="col" class="col-right">操作</th>
+              <th scope="col" class="col-center">操作</th>
             </tr>
           </thead>
           <tbody id="channels"></tbody>
@@ -255,11 +232,7 @@
       <div class="ui-dialog-body">
         <div class="ui-field">
           <label class="ui-label" for="channel-kind">接入方式</label>
-          <select class="ui-input" id="channel-kind" name="kind">
-            <option value="rss">RSS</option>
-            <option value="website" selected>Agent Browser</option>
-            <option value="search">联网搜索</option>
-          </select>
+          <div id="channel-kind-control"></div>
         </div>
         <div class="ui-field">
           <label class="ui-label" for="channel-name">渠道名称</label>
@@ -287,14 +260,7 @@
 
         <div class="ui-field" id="channel-frequency-field">
           <label class="ui-label" for="channel-frequency">采集频率</label>
-          <input class="ui-input" id="channel-frequency" name="frequency" list="channel-frequency-options"
-                 placeholder="继承默认频率" aria-describedby="channel-frequency-hint" autocomplete="off">
-          <datalist id="channel-frequency-options">
-            <option value="daily" label="每天一次"></option>
-            <option value="always" label="每次触发"></option>
-            <option value="6h" label="每 6 小时"></option>
-            <option value="2d" label="每 2 天"></option>
-          </datalist>
+          <div id="channel-frequency-control"></div>
           <p class="ui-field-hint" id="channel-frequency-hint">留空继承默认频率，也可填写 30m、6h 或 2d。</p>
         </div>
 
@@ -324,35 +290,12 @@
       <div class="ui-dialog-body">
         <div class="ui-field">
           <label class="ui-label" for="frequency-target">设置范围</label>
-          <div class="ui-input-group">
-            <svg class="ui-icon ui-icon-sm ui-input-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-            </svg>
-            <input class="ui-input" id="frequency-target" type="text" role="combobox"
-                   aria-autocomplete="list" aria-expanded="false" aria-controls="frequency-target-options"
-                   placeholder="搜索渠道或联网搜索主题" autocomplete="off" spellcheck="false">
-            <svg class="ui-icon ui-icon-xs frequency-target-chevron" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="m6 9 6 6 6-6"/>
-            </svg>
-          </div>
-          <div class="frequency-target-popup" id="frequency-target-popup" hidden>
-            <div id="frequency-target-options" role="listbox" aria-label="采集任务"></div>
-            <p class="ui-field-hint frequency-target-empty" id="frequency-target-empty" role="status" hidden>没有匹配的渠道或搜索主题。</p>
-          </div>
+          <div id="frequency-target-control"></div>
           <p class="ui-field-hint" id="frequency-search-status" role="status"></p>
         </div>
         <div class="ui-field">
           <label class="ui-label" for="frequency-value">频率</label>
-          <select class="ui-input" id="frequency-value">
-            <option value="">继承默认频率</option>
-            <option value="daily">每天一次（自然日）</option>
-            <option value="always">每次触发都采集</option>
-            <option value="1h">每 1 小时</option>
-            <option value="6h">每 6 小时</option>
-            <option value="12h">每 12 小时</option>
-            <option value="2d">每 2 天</option>
-            <option value="custom">自定义间隔</option>
-          </select>
+          <div id="frequency-value-control"></div>
           <p class="ui-field-hint" id="frequency-hint">任务到期后，在采集程序下一次触发时执行。</p>
         </div>
         <div class="ui-field" id="frequency-custom-field" hidden>

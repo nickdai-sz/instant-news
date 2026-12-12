@@ -117,7 +117,7 @@ rss:
 #   - 默认内置 DeepSeek 搜索引擎，后续也可接入其他搜索服务
 # ===============================================================
 web_search:
-  enabled: false                      # 是否开启联网搜索（true=开启, false=关闭，默认关闭）
+  enabled: true                       # 启用联网搜索
   provider: "deepseek"                # 搜索引擎（默认 deepseek，后续可扩展其他引擎）
   queries_file: ""                    # 搜索任务文件（留空默认用 config/search_queries.txt）
                                       # 自定义文件可放到 config/custom/search/ 目录，直接填文件名即可

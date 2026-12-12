@@ -51,14 +51,5 @@
 
 [SEARCH_TOPICS]
 
-[能源市场与政策]
-中国能源市场重大事件 电力供需 油气价格 能源政策 新能源
-global energy market major events oil gas power prices supply disruption energy policy
-
-[宏观经济与政策]
-中国宏观经济重大事件 央行利率 财政政策 GDP 通胀 就业
-global macroeconomic events central bank rates fiscal policy inflation GDP jobs
-
-[核能产业与政策]
-中国核能重大事件 核电审批 开工 并网 核安全监管 核燃料供应
-global nuclear energy major events reactor approvals new builds nuclear regulation uranium supply
+[中国电网与新型储能政策]
+电网 储能 并网 国家能源局

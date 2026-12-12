@@ -36,10 +36,22 @@ const methodLabels = new Map([
   ['unknown', '未标注'],
 ]);
 
-const META_LINE_RE = /^\*\*([^*：:]{1,12})[：:]\*\*\s*(.+)$/;
-const SECTION_LINE_RE = /^(?:📊|📰|🆕|🔍|📋|✨)\s+\*\*(.+?)\*\*(.*)$/;
-const GROUP_LINE_RE = /^(?:📌\s*(?:\[\d+\/\d+\]\s*)?)?\*\*(.+?)\*\*\s*(?:[：:]\s*(.+)|(\(\d+\s*条\)[：:]?))$/;
-const LINK_RE = /\[((?:[^[\]]|\[[^[\]]*\])+)\]\((https?:\/\/[^\s)]+(?:\([^\s)]*\)[^\s)]*)*)\)/g;
+const META_LINE_RE = /^(总新闻|热榜|RSS|联网搜索|独立展示|AI 分析|类型|时间|最热话题)[：:]\s*(.+)$/;
+const SECTION_LINE_RE = /^(?:📊|📰|🆕|🔍|📋)\s+(.+?)\s+\((共\s*\d+\s*条)\)$/;
+const TOPIC_LINE_RE = /^(?:📌|📈|🔥)\s*(?:\[\d+\/\d+\]\s*)?(.+?)\s*[：:]\s*(\d+\s*条)$/;
+const SOURCE_LINE_RE = /^(.+?)\s+\((\d+\s*条)\)[：:]$/;
+const LINK_RE = /\[((?:[^[\]]|\[[^[\]]*\])+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gi;
+const ARTICLE_TIME_RE = /(?:^|\s)(?:-\s+)?((?:\d{2,4}-\d{2}(?:-\d{2})?\s+)?\d{2}:\d{2}(?::\d{2})?(?:\s*[~～]\s*\d{2}:\d{2})?)(?=\s|$)/;
+const articleColumns = ['序号', '标题', '渠道', '来源', '时间', '内容'];
+const sectionMethods = new Map([
+  ['RSS 订阅统计', 'rss'],
+  ['RSS 本次新增', 'rss'],
+  ['联网搜索结果', 'search'],
+  ['联网搜索本次新增', 'search'],
+  ['热点词汇统计', 'hotlist'],
+  ['热点新闻统计', 'hotlist'],
+  ['本次新增热点新闻', 'hotlist'],
+]);
 
 let query = '';
 let page = 1;
@@ -120,65 +132,191 @@ function sourceBadge(method) {
   return badge;
 }
 
+function articleLink(title, url) {
+  const href = safeHttpUrl(url);
+  if (!href) return document.createTextNode(title);
+  const link = document.createElement('a');
+  link.className = 'body-article-link';
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = title;
+  return link;
+}
+
+function stripBold(text) {
+  return text.replace(/\*\*([^*]+)\*\*/g, '$1');
+}
+
 function appendInlineMarkdown(container, text) {
   let cursor = 0;
-  LINK_RE.lastIndex = 0;
-  let match;
-  while ((match = LINK_RE.exec(text)) !== null) {
-    if (match.index > cursor) {
-      appendStyledSpan(container, text.slice(cursor, match.index));
-    }
-    const href = safeHttpUrl(match[2]);
-    if (href) {
-      const link = document.createElement('a');
-      link.className = 'body-article-link';
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      link.textContent = match[1];
-      container.append(link);
-    } else {
-      container.append(match[0]);
-    }
+  for (const match of text.matchAll(LINK_RE)) {
+    container.append(stripBold(text.slice(cursor, match.index)), articleLink(match[1], match[2]));
     cursor = match.index + match[0].length;
   }
-  if (cursor < text.length) {
-    appendStyledSpan(container, text.slice(cursor));
-  }
+  container.append(stripBold(text.slice(cursor)));
 }
 
-function appendStyledSpan(container, text) {
-  const cleaned = text.replace(/\*\*([^*]+)\*\*/g, '$1');
-  if (cleaned) container.append(cleaned);
+function readArticleLine(numbered, link, method, sourceGroup, platformGroup) {
+  const [, number, line] = numbered;
+  const prefix = link ? line.slice(0, link.index).trim() : line;
+  const source = /^\[([^\]]+)\](?:\s+|$)/.exec(prefix);
+  const titleStart = prefix.slice(source?.[0].length ?? 0).trim();
+  const isNew = titleStart.startsWith('🆕');
+  const title = link ? link[1] : titleStart.replace(/^🆕\s*/, '');
+  const tail = link ? stripBold(line.slice(link.index + link[0].length)).replace(/`/g, '').trim() : '';
+  const timestamp = ARTICLE_TIME_RE.exec(tail);
+  const metadata = timestamp
+    ? [tail.slice(0, timestamp.index).trim(), tail.slice(timestamp.index + timestamp[0].length).trim()]
+    : [tail];
+  if (platformGroup && source) metadata.unshift('话题 ' + source[1]);
+
+  return {
+    number, method, title, isNew, url: link?.[2],
+    source: platformGroup || source?.[1] || sourceGroup,
+    time: timestamp?.[1], metadata: metadata.filter(Boolean).join(' · '), details: [],
+  };
 }
 
-function renderArticle(article) {
-  const section = document.createElement('section');
-  section.className = 'structured-article';
-  const heading = document.createElement('h3');
-  const url = safeHttpUrl(article.url);
-  if (url) {
-    const link = document.createElement('a');
-    link.className = 'body-article-link';
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = article.title;
-    heading.append(link);
-  } else {
-    heading.textContent = article.title;
+function parseReport(content, methodsByLine, defaultMethod) {
+  const overview = [];
+  const blocks = [];
+  let articles;
+  let article;
+  let notes;
+  let section = '';
+  let sourceGroup = '';
+  let platformGroup = '';
+  let inAnalysis = false;
+  let inHeader = true;
+
+  content.split('\n').forEach((rawLine, index) => {
+    const line = rawLine.trim();
+    if (!line) {
+      if (notes) notes.lines.push('');
+      return;
+    }
+
+    const plain = stripBold(line);
+    if (inHeader) {
+      const batch = /^\[第\s+(\d+\/\d+)\s+批次\]$/.exec(plain);
+      const dedup = /^本批次去重后收录\s+(\d+\s*条)$/.exec(plain);
+      const field = META_LINE_RE.exec(plain);
+      if (batch || dedup || field) {
+        overview.push(batch ? ['批次', batch[1]] : dedup ? ['去重后收录', dedup[1]] : [field[1], field[2]]);
+        return;
+      }
+      if (/^---+$/.test(plain)) return;
+      inHeader = false;
+    }
+
+    const heading = SECTION_LINE_RE.exec(plain);
+    const topic = !inAnalysis && TOPIC_LINE_RE.exec(plain);
+    const group = !inAnalysis && section && SOURCE_LINE_RE.exec(plain);
+    if (heading || topic || group) {
+      if (!articles) {
+        articles = {rows: []};
+        blocks.push(articles);
+      }
+      if (heading) {
+        section = heading[1];
+        inAnalysis = false;
+      }
+      sourceGroup = group ? group[1] : '';
+      platformGroup = topic && section === '热点新闻统计' ? topic[1] : '';
+      const [, label, count] = heading || topic || group;
+      articles.rows.push({heading: label + ' · ' + count, section: Boolean(heading)});
+      article = notes = null;
+      return;
+    }
+
+    const detail = /^(作者|摘要)[：:]\s*(.*)$/.exec(line);
+    if (article && (detail || /^\s{3,}/.test(rawLine))) {
+      article.details.push(detail ? [detail[1], detail[2]] : ['', line.replace(/^#+\s+/, '')]);
+      return;
+    }
+
+    const numbered = !inAnalysis && /^(\d+)\.\s+(.+)$/.exec(line);
+    const method = methodsByLine.get(index);
+    const link = numbered ? numbered[2].matchAll(LINK_RE).next().value : null;
+    const articleLink = link && /^(?:\[[^\]]+\]\s*)?(?:🆕\s*)?$/.test(numbered[2].slice(0, link.index).trim()) ? link : null;
+    if (numbered && (method || section || articleLink)) {
+      if (!articles) {
+        articles = {rows: []};
+        blocks.push(articles);
+      }
+      article = readArticleLine(numbered, articleLink, method || sectionMethods.get(section) || defaultMethod, sourceGroup, platformGroup);
+      articles.rows.push(article);
+      notes = null;
+      return;
+    }
+
+    const analysis = /^✨\s+(AI .+)$/.exec(plain);
+    const footer = /^>\s*更新时间[：:]/.test(plain);
+    if (!notes || analysis || (inAnalysis && footer)) {
+      notes = {heading: analysis?.[1] || '推送内容', lines: []};
+      blocks.push(notes);
+    }
+    if (!analysis) notes.lines.push(line.replace(/^>\s*/, ''));
+    if (analysis || footer) {
+      inAnalysis = Boolean(analysis);
+      section = sourceGroup = platformGroup = '';
+    }
+    article = articles = null;
+  });
+
+  return {overview, blocks};
+}
+
+function createRecordTable(columns, kind, label) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'record-table-scroll record-table-' + kind;
+  if (kind !== 'text') wrapper.tabIndex = 0;
+  const table = document.createElement('table');
+  table.className = 'record-table';
+  if (label) table.setAttribute('aria-label', label);
+  const headings = table.createTHead().insertRow();
+  for (const column of columns) {
+    const heading = document.createElement('th');
+    heading.scope = 'col';
+    heading.textContent = column;
+    headings.append(heading);
   }
-  section.append(heading);
-  const metadata = document.createElement('dl');
-  for (const [label, value] of [['URL', article.url], ['来源', article.source], ['作者', article.author], ['摘要', article.summary]]) {
-    if (!value) continue;
-    const term = document.createElement('dt');
-    term.textContent = label;
-    const detail = document.createElement('dd');
-    detail.textContent = value;
-    metadata.append(term, detail);
+  const tbody = table.createTBody();
+  wrapper.append(table);
+  return {wrapper, tbody};
+}
+
+function appendArticleRow(tbody, article) {
+  const row = tbody.insertRow();
+  row.insertCell().textContent = article.number;
+  const title = row.insertCell();
+  title.className = 'record-article-title';
+  title.append(articleLink(article.title, article.url));
+  if (article.isNew || article.metadata) {
+    const metadata = document.createElement('div');
+    metadata.className = 'record-article-meta';
+    metadata.textContent = [article.isNew ? '新增' : '', article.metadata].filter(Boolean).join(' · ');
+    title.append(metadata);
   }
-  section.append(metadata);
+  row.insertCell().append(sourceBadge(article.method || 'unknown'));
+  row.insertCell().textContent = article.source || '—';
+  const time = row.insertCell();
+  time.className = 'record-article-time';
+  time.textContent = article.time || '—';
+
+  const content = row.insertCell();
+  content.className = 'record-article-content';
+  for (const [label, value] of article.details) {
+    const paragraph = document.createElement('p');
+    if (label) {
+      const field = document.createElement('strong');
+      field.textContent = label + ' ';
+      paragraph.append(field);
+    }
+    paragraph.append(value);
+    content.append(paragraph);
+  }
   if (article.content) {
     const details = document.createElement('details');
     const summary = document.createElement('summary');
@@ -186,116 +324,82 @@ function renderArticle(article) {
     const text = document.createElement('p');
     text.textContent = article.content;
     details.append(summary, text);
-    section.append(details);
+    content.append(details);
   }
-  return section;
+  if (!content.hasChildNodes()) content.textContent = '—';
 }
 
 function renderContent(record, item) {
   const annotations = (item.article_badges ?? []).filter(({method}) => methodLabels.has(method));
-  const summaryBadges = record.querySelector('.record-badges');
-  for (const method of new Set(annotations.map(({method}) => method))) {
-    summaryBadges.append(sourceBadge(method));
+  const methods = new Set(annotations.map(({method}) => method));
+  const defaultMethod = annotations.find(({line}) => line === null)?.method || 'unknown';
+  const methodsByLine = new Map(annotations.map(({line, method}) => [line, method]));
+  const {overview, blocks} = item.article ? {
+    overview: [],
+    blocks: [{rows: [{
+      ...item.article,
+      number: '1',
+      details: [['作者', item.article.author], ['摘要', item.article.summary]].filter(([, value]) => value),
+    }]}],
+  } : parseReport(item.content, methodsByLine, defaultMethod);
+
+  const fragment = document.createDocumentFragment();
+  if (overview.length) {
+    const {wrapper, tbody} = createRecordTable(overview.map(([label]) => label), 'overview', '报告概览');
+    const row = tbody.insertRow();
+    for (const [, value] of overview) row.insertCell().textContent = value;
+    fragment.append(wrapper);
   }
 
-  const lineAnnotations = annotations.filter(({line}) => Number.isInteger(line));
+  let articleCount = 0;
+  for (const block of blocks) {
+    if (!block.rows) {
+      const {wrapper, tbody} = createRecordTable([block.heading], 'text');
+      const cell = tbody.insertRow().insertCell();
+      cell.className = 'record-table-note';
+      appendInlineMarkdown(cell, block.lines.join('\n').trim().replace(/\n{3,}/g, '\n\n'));
+      fragment.append(wrapper);
+      continue;
+    }
+
+    const {wrapper, tbody} = createRecordTable(articleColumns, 'articles', '推送资讯');
+    for (const entry of block.rows) {
+      if (entry.heading) {
+        const row = tbody.insertRow();
+        row.className = entry.section ? 'record-table-section' : 'record-table-group';
+        const heading = document.createElement('th');
+        heading.colSpan = articleColumns.length;
+        heading.textContent = entry.heading;
+        row.append(heading);
+      } else {
+        appendArticleRow(tbody, entry);
+        methods.add(entry.method);
+        articleCount++;
+      }
+    }
+    fragment.append(wrapper);
+  }
+
+  const summaryBadges = record.querySelector('.record-badges');
+  for (const method of methods) summaryBadges.append(sourceBadge(method));
+
   const countBadge = record.querySelector('.record-count');
-  if (lineAnnotations.length > 0) {
-    countBadge.textContent = `${lineAnnotations.length} 条资讯`;
+  if (articleCount > 0) {
+    countBadge.textContent = articleCount + ' 条资讯';
     countBadge.hidden = false;
   }
 
-  const methodsByLine = new Map(lineAnnotations.map(({line, method}) => [line, method]));
-  const metaChips = record.querySelector('.record-meta-chips');
   const body = record.querySelector('.record-body');
   const rawPre = record.querySelector('.record-raw');
-  rawPre.textContent = item.content;
-
-  const lines = item.article ? [] : item.content.split('\n');
-  const fragment = document.createDocumentFragment();
-  if (item.article) fragment.append(renderArticle(item.article));
-  let inHeaderMeta = true;
-
-  lines.forEach((rawLine, index) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed) return;
-
-    const lineMethod = methodsByLine.get(index);
-    const metaMatch = inHeaderMeta && !lineMethod ? META_LINE_RE.exec(trimmed) : null;
-    if (metaMatch && metaChips.children.length < 6) {
-      const chip = document.createElement('span');
-      chip.className = 'meta-chip';
-      const label = document.createElement('span');
-      label.className = 'meta-chip-label';
-      label.textContent = metaMatch[1];
-      const value = document.createElement('span');
-      value.className = 'meta-chip-value';
-      value.textContent = metaMatch[2].trim();
-      chip.append(label, value);
-      metaChips.append(chip);
-      return;
-    }
-    inHeaderMeta = false;
-
-    const sectionMatch = !lineMethod ? SECTION_LINE_RE.exec(trimmed) : null;
-    if (sectionMatch) {
-      const heading = document.createElement('div');
-      heading.className = 'body-section';
-      heading.textContent = `${sectionMatch[1]}${sectionMatch[2] || ''}`.trim();
-      fragment.append(heading);
-      return;
-    }
-
-    const groupMatch = !lineMethod ? GROUP_LINE_RE.exec(trimmed) : null;
-    if (groupMatch) {
-      const group = document.createElement('div');
-      group.className = 'body-group';
-      const suffix = groupMatch[2] || groupMatch[3] || '';
-      group.textContent = suffix ? `${groupMatch[1]} · ${suffix.replace(/[：:]$/, '')}` : groupMatch[1];
-      fragment.append(group);
-      return;
-    }
-
-    if (lineMethod || (/^\d+\.\s+/.test(trimmed) && LINK_RE.test(trimmed))) {
-      LINK_RE.lastIndex = 0;
-      const row = document.createElement('div');
-      row.className = 'body-article';
-      if (lineMethod) row.append(sourceBadge(lineMethod));
-      const content = document.createElement('span');
-      appendInlineMarkdown(content, trimmed.replace(/^\d+\.\s+/, ''));
-      row.append(content);
-      fragment.append(row);
-      return;
-    }
-
-    if (/^\s{3,}/.test(rawLine) || /^(?:作者|摘要)[：:]/.test(trimmed)) {
-      const detail = document.createElement('p');
-      detail.className = 'body-detail';
-      detail.textContent = trimmed.replace(/^#+\s*/, '');
-      fragment.append(detail);
-      return;
-    }
-
-    const p = document.createElement('p');
-    p.className = 'body-line';
-    appendInlineMarkdown(p, trimmed);
-    fragment.append(p);
-  });
-
-  if (!fragment.childNodes.length) {
-    const p = document.createElement('p');
-    p.className = 'body-line';
-    p.textContent = item.content;
-    fragment.append(p);
-  }
   body.replaceChildren(fragment);
+  rawPre.textContent = item.content;
 
   const modeBtn = record.querySelector('.record-mode-btn');
   modeBtn.addEventListener('click', () => {
     const showingRaw = !rawPre.hidden;
     rawPre.hidden = showingRaw;
     body.hidden = !showingRaw;
-    modeBtn.textContent = showingRaw ? '查看原文' : '排版视图';
+    modeBtn.textContent = showingRaw ? '查看原文' : '表格视图';
   });
 
   const copyBtn = record.querySelector('.record-copy-btn');

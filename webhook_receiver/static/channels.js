@@ -1,3 +1,5 @@
+import { mountCombobox, mountSelect } from '/channel-controls.min.js';
+
 const THEME_KEY = 'trendradar-theme';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const channelApi = '/api/v1/channels';
@@ -47,15 +49,8 @@ const searchKbd = document.querySelector('#channel-search-kbd');
 const resetFiltersBtn = document.querySelector('#reset-filters');
 const footerResetBtn = document.querySelector('#footer-reset');
 
-const kindSelect = document.querySelector('#kind-select');
-const kindTrigger = document.querySelector('#kind-select-trigger');
-const kindLabel = document.querySelector('#kind-select-label');
-const kindMenu = document.querySelector('#kind-select-menu');
-const kindOptions = Array.from(kindMenu.querySelectorAll('.ui-select-item'));
-
 const dialog = document.querySelector('#channel-dialog');
 const form = document.querySelector('#channel-form');
-const channelKind = document.querySelector('#channel-kind');
 const nameInput = document.querySelector('#channel-name');
 const rssUrlInput = document.querySelector('#channel-rss-url');
 const rssMaxInput = document.querySelector('#channel-rss-max');
@@ -63,7 +58,6 @@ const urlInput = document.querySelector('#channel-url');
 const articlePathInput = document.querySelector('#channel-article-path');
 const channelQueries = document.querySelector('#channel-queries');
 const channelFrequencyField = document.querySelector('#channel-frequency-field');
-const channelFrequency = document.querySelector('#channel-frequency');
 const closeDialogBtn = document.querySelector('#close-channel-dialog');
 const cancelChannel = document.querySelector('#cancel-channel');
 const saveChannel = document.querySelector('#save-channel');
@@ -72,15 +66,9 @@ const formErrorText = document.querySelector('#channel-form-error-text');
 
 const frequencyDialog = document.querySelector('#frequency-dialog');
 const frequencyForm = document.querySelector('#frequency-form');
-const frequencyTarget = document.querySelector('#frequency-target');
-const frequencyTargetPopup = document.querySelector('#frequency-target-popup');
-const frequencyTargetOptions = document.querySelector('#frequency-target-options');
-const frequencyTargetEmpty = document.querySelector('#frequency-target-empty');
-const frequencyValue = document.querySelector('#frequency-value');
 const frequencyCustomField = document.querySelector('#frequency-custom-field');
 const frequencyCustom = document.querySelector('#frequency-custom');
 const frequencySearchStatus = document.querySelector('#frequency-search-status');
-const frequencyHint = document.querySelector('#frequency-hint');
 const frequencyError = document.querySelector('#frequency-error');
 const closeFrequencyDialog = document.querySelector('#close-frequency-dialog');
 const saveFrequency = document.querySelector('#save-frequency');
@@ -112,9 +100,67 @@ let collectionSettings = null;
 let frequencyTasks = new Map();
 let selectedFrequencyTarget = '';
 let manualJob = null;
-let manualStarting = false;
+let manualQueue = [];
+const manualSubmitting = new Set();
+let manualSubmission = Promise.resolve();
 let manualPoll = 0;
 let manualPollVersion = 0;
+
+const kindChoices = Object.entries(channelKinds).map(([value, label]) => ({value, label}));
+const frequencyPresets = [
+  {value: 'daily', label: '每天一次（自然日）'},
+  {value: 'always', label: '每次触发都采集'},
+  {value: '1h', label: '每 1 小时'},
+  {value: '6h', label: '每 6 小时'},
+  {value: '12h', label: '每 12 小时'},
+  {value: '2d', label: '每 2 天'},
+];
+const frequencyChoices = [...frequencyPresets, {value: 'custom', label: '自定义间隔'}];
+const frequencyTargetPlaceholder = '搜索渠道或联网搜索主题';
+
+const kindSelect = mountSelect(document.querySelector('#kind-select'), {
+  id: 'kind-select-trigger',
+  label: '按接入方式筛选',
+  options: [{value: 'all', label: '全部方式'}, ...kindChoices],
+  value: kindFilter,
+  onValueChange(value) {
+    kindFilter = value;
+    syncFilterControls();
+    renderTable();
+  },
+});
+const channelKind = mountSelect(document.querySelector('#channel-kind-control'), {
+  id: 'channel-kind',
+  options: kindChoices,
+  value: 'website',
+  onValueChange: updateChannelForm,
+});
+const channelFrequency = mountCombobox(document.querySelector('#channel-frequency-control'), {
+  id: 'channel-frequency',
+  options: frequencyPresets.map(({label, value}) => ({value, label: `${label} · ${value}`})),
+  value: '',
+  freeText: true,
+  placeholder: '继承默认频率',
+  descriptionId: 'channel-frequency-hint',
+  emptyMessage: '可直接填写自定义间隔。',
+});
+const frequencyTarget = mountCombobox(document.querySelector('#frequency-target-control'), {
+  id: 'frequency-target',
+  options: [],
+  value: '',
+  disabled: true,
+  placeholder: frequencyTargetPlaceholder,
+  emptyMessage: '没有匹配的渠道或搜索主题。',
+  onValueChange: selectFrequencyTarget,
+});
+const frequencyValue = mountSelect(document.querySelector('#frequency-value-control'), {
+  id: 'frequency-value',
+  options: frequencyChoices,
+  value: 'daily',
+  disabled: true,
+  descriptionId: 'frequency-hint',
+  onValueChange: updateFrequencyInput,
+});
 
 function applyTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
@@ -218,6 +264,8 @@ function setBusy(value) {
   addChannel.disabled = value;
   editFrequencies.disabled = value;
   saveChannel.disabled = value;
+  channelKind.disabled = value;
+  channelFrequency.disabled = value || channelKind.value === 'rss';
   cancelChannel.disabled = value;
   closeDialogBtn.disabled = value;
   cancelDeleteBtn.disabled = value;
@@ -233,16 +281,27 @@ function setBusy(value) {
   syncManualControls();
 }
 
+function manualTargetState(target) {
+  if (manualJob?.state === 'running' && `${manualJob.kind}:${manualJob.target_id}` === target) return '采集中';
+  if (manualQueue.some(job => `${job.kind}:${job.target_id}` === target)) return '排队中';
+  if (manualSubmitting.has(target)) return '提交中';
+  return '';
+}
+
 function syncManualControls() {
-  const running = manualStarting || manualJob?.state === 'running';
-  collectAll.disabled = busy || running;
+  const collectingAll = manualTargetState('all:');
+  collectAll.disabled = busy || manualSubmitting.size > 0 || manualJob?.state === 'running';
   for (const button of table.querySelectorAll('[data-collect]')) {
-    button.disabled = busy || running;
+    const state = manualTargetState(button.dataset.collect);
+    button.disabled = busy || Boolean(collectingAll || state);
+    button.textContent = state || '立即采集';
+    button.setAttribute('aria-label', `${button.textContent} ${button.dataset.channelName}`);
   }
 }
 
-function showManualJob(job) {
+function showManualStatus({job, queued = []}) {
   manualJob = job;
+  manualQueue = queued;
   syncManualControls();
   collectionRunStatus.hidden = !job;
   if (!job) return;
@@ -252,7 +311,8 @@ function showManualJob(job) {
     busy: '已有采集任务在运行，请稍后重试',
     failed: '部分或全部采集失败，请检查本地采集日志',
   };
-  collectionRunMessage.textContent = `${job.label} · ${labels[job.state]}`;
+  const queueMessage = queued.length ? ` · ${queued.length} 个任务排队中` : '';
+  collectionRunMessage.textContent = `${job.label} · ${labels[job.state]}${queueMessage}`;
   collectionRunResults.hidden = job.state !== 'finished' && job.state !== 'failed';
 }
 
@@ -260,9 +320,9 @@ async function pollManualJob() {
   clearTimeout(manualPoll);
   const version = ++manualPollVersion;
   try {
-    const {job} = await requestJson(runApi);
-    if (version !== manualPollVersion || manualStarting) return;
-    showManualJob(job);
+    const status = await requestJson(runApi);
+    if (version !== manualPollVersion || manualSubmitting.size) return;
+    showManualStatus(status);
   } catch {
     if (version !== manualPollVersion) return;
     if (manualJob?.state === 'running') collectionRunMessage.textContent = '暂时无法读取采集状态，正在重试';
@@ -270,22 +330,24 @@ async function pollManualJob() {
   if (manualJob?.state === 'running') manualPoll = setTimeout(pollManualJob, 1500);
 }
 
-async function startManualCollection(kind, id = '') {
-  if (busy || manualStarting || manualJob?.state === 'running') return;
-  manualStarting = true;
+function startManualCollection(kind, id = '') {
+  const target = `${kind}:${id}`;
+  if (busy || manualTargetState('all:') || manualTargetState(target) || (kind === 'all' && collectAll.disabled)) return;
+  manualSubmitting.add(target);
   manualPollVersion++;
   clearTimeout(manualPoll);
   syncManualControls();
-  try {
-    const {job} = await requestJson(runApi, 'POST', id ? {kind, id} : {kind});
-    showManualJob(job);
-  } catch (error) {
-    showToast(error.message, 'destructive');
-  } finally {
-    manualStarting = false;
-    syncManualControls();
-    pollManualJob();
-  }
+  manualSubmission = manualSubmission.then(async () => {
+    try {
+      showManualStatus(await requestJson(runApi, 'POST', id ? {kind, id} : {kind}));
+    } catch (error) {
+      showToast(error.message, 'destructive');
+    } finally {
+      manualSubmitting.delete(target);
+      syncManualControls();
+      if (!manualSubmitting.size) pollManualJob();
+    }
+  });
 }
 
 function renderSkeleton() {
@@ -296,8 +358,7 @@ function renderSkeleton() {
     const widths = ['sk-w-40', 'sk-w-20', 'sk-w-24', 'sk-w-20', 'sk-w-16', 'sk-w-16', 'sk-w-16'];
     widths.forEach((cls, idx) => {
       const cell = row.insertCell();
-      if (idx === 5) cell.className = 'col-center';
-      if (idx === 6) cell.className = 'col-right';
+      if (idx >= 5) cell.className = 'col-center';
       const bar = document.createElement('div');
       bar.className = `ui-skeleton sk-h-4 ${cls}`;
       cell.append(bar);
@@ -339,11 +400,7 @@ function syncFilterControls() {
   for (const tab of statusTabs) {
     tab.setAttribute('aria-selected', String(tab.dataset.state === stateFilter));
   }
-  const activeOption = kindOptions.find(opt => opt.dataset.value === kindFilter) || kindOptions[0];
-  kindLabel.textContent = activeOption.querySelector('span').textContent;
-  for (const opt of kindOptions) {
-    opt.setAttribute('aria-selected', String(opt.dataset.value === kindFilter));
-  }
+  kindSelect.value = kindFilter;
   const hasSearch = searchInput.value.length > 0;
   clearSearchBtn.hidden = !hasSearch;
   searchKbd.hidden = hasSearch;
@@ -450,17 +507,19 @@ function renderTable() {
     const switchCell = row.insertCell();
     switchCell.className = 'col-center';
     const actionCell = row.insertCell();
-    actionCell.className = 'col-right';
+    actionCell.className = 'col-center';
+    const actions = document.createElement('div');
+    actions.className = 'channel-actions';
+    actionCell.append(actions);
     const collect = document.createElement('button');
     collect.type = 'button';
     collect.className = 'ui-btn';
-    collect.dataset.variant = 'outline';
-    collect.dataset.size = 'xs';
-    collect.dataset.collect = '';
-    collect.textContent = '采集';
-    collect.setAttribute('aria-label', `立即采集 ${item.name}`);
+    collect.dataset.variant = 'secondary';
+    collect.dataset.size = 'sm';
+    collect.dataset.collect = `${item.kind}:${item.id}`;
+    collect.dataset.channelName = item.name;
     collect.addEventListener('click', () => startManualCollection(item.kind, item.id));
-    actionCell.append(collect);
+    actions.append(collect);
     rows.append(row);
     if (item.kind === 'search') {
       const globalControl = document.createElement('span');
@@ -488,22 +547,15 @@ function renderTable() {
     });
     switchCell.append(toggle);
 
-    // 操作 Delete
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'ui-btn';
     remove.dataset.variant = 'destructive-ghost';
-    remove.dataset.size = 'icon';
+    remove.dataset.size = 'sm';
+    remove.textContent = '删除';
     remove.setAttribute('aria-label', `删除 ${item.name}`);
-    remove.title = '删除渠道';
-    remove.append(svgIcon(
-      'ui-icon ui-icon-sm',
-      'M3 6h18',
-      'M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6',
-      'M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2',
-    ));
     remove.addEventListener('click', () => openDeleteDialog(item));
-    actionCell.append(remove);
+    actions.append(remove);
   }
 
   table.replaceChildren(rows);
@@ -641,34 +693,23 @@ function updateFrequencyInput() {
   frequencyCustom.required = custom;
 }
 
-function closeFrequencyOptions() {
-  frequencyTargetPopup.hidden = true;
-  frequencyTarget.setAttribute('aria-expanded', 'false');
-  frequencyTarget.removeAttribute('aria-activedescendant');
-  frequencyTarget.value = frequencyTasks.get(selectedFrequencyTarget)?.label ?? '';
-}
-
 function selectFrequencyTarget(key) {
   const task = frequencyTasks.get(key);
   if (!task) return;
   selectedFrequencyTarget = key;
-  closeFrequencyOptions();
-  const isDefault = task.kind === 'default';
-  const inherited = frequencyValue.options[0];
-  inherited.disabled = isDefault;
-  inherited.hidden = isDefault;
-  if (collectionSettings) {
-    inherited.textContent = `继承默认频率（${frequencyLabel(collectionSettings.default_frequency)}）`;
-  } else {
-    inherited.textContent = '继承默认频率';
-  }
-  const value = task.frequency ?? '';
-  const preset = Array.from(frequencyValue.options).some(option => option.value === value);
-  frequencyValue.value = preset ? value : 'custom';
+  frequencyTarget.value = key;
+  const inheritedLabel = collectionSettings
+    ? `继承默认频率（${frequencyLabel(collectionSettings.default_frequency)}）`
+    : '继承默认频率';
+  const options = task.kind === 'default'
+    ? frequencyChoices
+    : [{value: 'inherit', label: inheritedLabel}, ...frequencyChoices];
+  const value = task.frequency ?? 'inherit';
+  const preset = options.some(option => option.value === value);
+  frequencyValue.update({options, value: preset ? value : 'custom'});
   frequencyCustom.value = preset ? '' : value;
   updateFrequencyInput();
   showFrequencyError();
-  frequencyHint.textContent = '任务到期后，在采集程序下一次触发时执行。';
 }
 
 function renderFrequencyTargets(target) {
@@ -689,94 +730,15 @@ function renderFrequencyTargets(target) {
       frequencyTasks.set(`${kind}:${task.id}`, {...task, kind, group, label: task.name});
     }
   }
+  const options = Array.from(frequencyTasks, ([value, task]) => ({
+    value,
+    label: task.label,
+    group: task.group,
+    keywords: [task.category, safeHttpUrl(task.homepage)?.hostname, task.id].filter(Boolean).join(' '),
+  }));
+  frequencyTarget.update({options, placeholder: frequencyTargetPlaceholder});
   const key = frequencyTasks.has(target) ? target : frequencyTasks.keys().next().value;
   if (key) selectFrequencyTarget(key);
-  else closeFrequencyOptions();
-}
-
-function renderFrequencyOptions() {
-  const query = frequencyTarget.value.normalize('NFKC').trim().toLowerCase();
-  const terms = query.split(/\s+/u);
-  const fragment = document.createDocumentFragment();
-  const groups = new Map();
-  let index = 0;
-  for (const [key, task] of frequencyTasks) {
-    const host = safeHttpUrl(task.homepage)?.hostname;
-    const searchable = [task.label, task.group, task.category, host, task.id].filter(Boolean).join(' ')
-      .normalize('NFKC').toLowerCase();
-    if (!terms.every(term => searchable.includes(term))) continue;
-    const option = document.createElement('div');
-    option.id = `frequency-target-option-${index++}`;
-    option.className = 'ui-select-item';
-    option.dataset.key = key;
-    option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', String(key === selectedFrequencyTarget));
-    option.append(task.label, svgIcon('ui-icon ui-icon-xs ui-select-check', 'M20 6 9 17l-5-5'));
-    if (!task.group) {
-      fragment.append(option);
-      continue;
-    }
-    if (!groups.has(task.group)) {
-      const group = document.createElement('div');
-      group.setAttribute('role', 'group');
-      group.setAttribute('aria-label', task.group);
-      const heading = document.createElement('div');
-      heading.className = 'frequency-target-group-label';
-      heading.textContent = task.group;
-      heading.setAttribute('aria-hidden', 'true');
-      group.append(heading);
-      fragment.append(group);
-      groups.set(task.group, group);
-    }
-    groups.get(task.group).append(option);
-  }
-  frequencyTargetOptions.replaceChildren(fragment);
-  frequencyTargetEmpty.hidden = index > 0;
-  frequencyTargetPopup.scrollTop = 0;
-  activateFrequencyOption(query ? frequencyTargetOptions.querySelector('[role="option"]') : null);
-}
-
-function activateFrequencyOption(option, scroll = false) {
-  frequencyTargetOptions.querySelector('[data-active]')?.removeAttribute('data-active');
-  if (option) {
-    option.dataset.active = '';
-    frequencyTarget.setAttribute('aria-activedescendant', option.id);
-    if (scroll) option.scrollIntoView({block: 'nearest'});
-  } else {
-    frequencyTarget.removeAttribute('aria-activedescendant');
-  }
-}
-
-function openFrequencyOptions(clearQuery = false) {
-  if (busy || !frequencyTasks.size) return;
-  if (clearQuery) frequencyTarget.value = '';
-  frequencyTargetPopup.hidden = false;
-  frequencyTarget.setAttribute('aria-expanded', 'true');
-  renderFrequencyOptions();
-}
-
-function navigateFrequencyOptions(event) {
-  if (busy || event.isComposing || event.keyCode === 229) return;
-  const isOpen = !frequencyTargetPopup.hidden;
-  if (event.key === 'Escape' && isOpen) {
-    event.preventDefault();
-    closeFrequencyOptions();
-  } else if (event.key === 'Enter') {
-    event.preventDefault();
-    if (!isOpen) openFrequencyOptions(true);
-    else {
-      const active = frequencyTargetOptions.querySelector('[data-active]');
-      if (active) selectFrequencyTarget(active.dataset.key);
-    }
-  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-    event.preventDefault();
-    if (!isOpen) openFrequencyOptions(true);
-    const options = [...frequencyTargetOptions.querySelectorAll('[role="option"]')];
-    if (!options.length) return;
-    const index = options.findIndex(option => option.hasAttribute('data-active'));
-    const next = event.key === 'ArrowDown' ? index + 1 : (index === -1 ? options.length - 1 : index - 1);
-    activateFrequencyOption(options[Math.max(0, Math.min(options.length - 1, next))], true);
-  }
 }
 
 async function openFrequencyDialog(target = 'default') {
@@ -784,8 +746,7 @@ async function openFrequencyDialog(target = 'default') {
   collectionSettings = null;
   frequencyTasks.clear();
   selectedFrequencyTarget = '';
-  closeFrequencyOptions();
-  frequencyTarget.value = '正在读取…';
+  frequencyTarget.update({options: [], value: '', placeholder: '正在读取…'});
   frequencyCustomField.hidden = true;
   frequencySearchStatus.textContent = '';
   showFrequencyError();
@@ -812,7 +773,8 @@ async function submitFrequency(event) {
   event.preventDefault();
   const task = frequencyTasks.get(selectedFrequencyTarget);
   if (busy || !task) return;
-  const frequency = (frequencyValue.value === 'custom' ? frequencyCustom.value.trim() : frequencyValue.value) || null;
+  const value = frequencyValue.value;
+  const frequency = value === 'inherit' ? null : value === 'custom' ? frequencyCustom.value.trim() : value;
   let path = collectionApi;
   const payload = {frequency};
   if (task.kind === 'website') path = `${channelApi}/${encodeURIComponent(task.id)}`;
@@ -853,63 +815,6 @@ function resetFilters() {
   renderTable();
 }
 
-function setKindMenuOpen(open) {
-  kindTrigger.setAttribute('aria-expanded', String(open));
-  kindMenu.hidden = !open;
-}
-
-// Custom Popover Select interactions
-kindTrigger.addEventListener('click', () => {
-  const nextOpen = kindMenu.hidden;
-  setKindMenuOpen(nextOpen);
-  if (nextOpen) {
-    const active = kindOptions.find(opt => opt.dataset.value === kindFilter) || kindOptions[0];
-    active.focus();
-  }
-});
-
-kindTrigger.addEventListener('keydown', event => {
-  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
-    event.preventDefault();
-    setKindMenuOpen(true);
-    const active = kindOptions.find(opt => opt.dataset.value === kindFilter) || kindOptions[0];
-    active.focus();
-  }
-});
-
-kindMenu.addEventListener('keydown', event => {
-  const idx = kindOptions.indexOf(document.activeElement);
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    setKindMenuOpen(false);
-    kindTrigger.focus();
-  } else if (event.key === 'ArrowDown') {
-    event.preventDefault();
-    kindOptions[(idx + 1) % kindOptions.length].focus();
-  } else if (event.key === 'ArrowUp') {
-    event.preventDefault();
-    kindOptions[(idx - 1 + kindOptions.length) % kindOptions.length].focus();
-  } else if (event.key === 'Tab') {
-    setKindMenuOpen(false);
-  }
-});
-
-for (const opt of kindOptions) {
-  opt.addEventListener('click', () => {
-    kindFilter = opt.dataset.value;
-    setKindMenuOpen(false);
-    syncFilterControls();
-    renderTable();
-    kindTrigger.focus();
-  });
-}
-
-document.addEventListener('click', event => {
-  if (!kindMenu.hidden && !kindSelect.contains(event.target)) {
-    setKindMenuOpen(false);
-  }
-});
-
 // Tabs & Stat Cards
 for (const tab of statusTabs) {
   tab.addEventListener('click', () => {
@@ -949,23 +854,6 @@ footerResetBtn.addEventListener('click', resetFilters);
 // Dialogs & Actions
 collectAll.addEventListener('click', () => startManualCollection('all'));
 editFrequencies.addEventListener('click', () => openFrequencyDialog());
-frequencyTarget.addEventListener('focus', () => {
-  if (frequencyTargetPopup.hidden) frequencyTarget.select();
-});
-frequencyTarget.addEventListener('click', () => {
-  if (frequencyTargetPopup.hidden) openFrequencyOptions(true);
-});
-frequencyTarget.addEventListener('input', () => openFrequencyOptions());
-frequencyTarget.addEventListener('keydown', navigateFrequencyOptions);
-frequencyTarget.addEventListener('blur', closeFrequencyOptions);
-frequencyTargetOptions.addEventListener('mousedown', event => {
-  if (event.target.closest('[role="option"]')) event.preventDefault();
-});
-frequencyTargetOptions.addEventListener('click', event => {
-  const option = event.target.closest('[role="option"]');
-  if (option) selectFrequencyTarget(option.dataset.key);
-});
-frequencyValue.addEventListener('change', updateFrequencyInput);
 frequencyForm.addEventListener('submit', submitFrequency);
 closeFrequencyDialog.addEventListener('click', () => frequencyDialog.close());
 frequencyDialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
@@ -975,12 +863,12 @@ frequencyDialog.addEventListener('click', event => {
 
 addChannel.addEventListener('click', () => {
   form.reset();
-  if (kindFilter !== 'all') channelKind.value = kindFilter;
+  channelKind.value = kindFilter === 'all' ? 'website' : kindFilter;
+  channelFrequency.value = '';
   updateChannelForm();
   dialog.showModal();
   channelKind.focus();
 });
-channelKind.addEventListener('change', updateChannelForm);
 
 cancelChannel.addEventListener('click', () => dialog.close());
 closeDialogBtn.addEventListener('click', () => dialog.close());

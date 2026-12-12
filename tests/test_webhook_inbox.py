@@ -4,8 +4,43 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from webhook_receiver.__main__ import Inbox
+from webhook_receiver.manual import ManualCollection
+
+
+class ManualCollectionTests(unittest.TestCase):
+    def test_distinct_channels_queue_and_run_one_at_a_time(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            popen.return_value.wait.side_effect = [1, 0, 0]
+
+            self.assertEqual(collection.start(8765, "website", "power", "官网")["job"]["state"], "running")
+            status = collection.start(8765, "rss", "feed", "订阅")
+            self.assertEqual(status["job"]["target_id"], "power")
+            self.assertEqual([(job["target_id"], job["state"]) for job in status["queued"]], [("feed", "queued")])
+            status = collection.start(8765, "search", "topic", "搜索")
+            self.assertEqual([job["target_id"] for job in status["queued"]], ["feed", "topic"])
+            self.assertIsNone(collection.start(8765, "website", "power", "官网"))
+            self.assertIsNone(collection.start(8765, "rss", "feed", "订阅"))
+            self.assertIsNone(collection.start(8765, "all", "", "全部任务"))
+            self.assertEqual(popen.call_count, 1)
+
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+
+            self.assertEqual([call.args[0][-2:] for call in popen.call_args_list], [
+                ["--collect-channel", "power"], ["--collect-channel", "feed"], ["--collect-topic", "topic"],
+            ])
+            status = collection.status()
+            self.assertEqual((status["job"]["target_id"], status["job"]["state"]), ("topic", "finished"))
+            self.assertEqual(status["queued"], [])
 
 
 class InboxDedupTests(unittest.TestCase):

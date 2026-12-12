@@ -1,0 +1,58 @@
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "tw-animate-css";
+@source "./index.tsx";
+@source "./ui";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+[data-slot="select-trigger"],
+[data-slot="input-group"] {
+  min-width: 0;
+  border-style: solid;
+  background-color: var(--background);
+}
+
+#kind-select {
+  min-width: 9.25rem;
+}
+
+[data-slot="select-content"],
+[data-slot="combobox-content"] {
+  border-style: solid;
+  border-width: 1px;
+  border-color: var(--border);
+  max-width: calc(100vw - 1rem);
+}
+
+[data-slot="select-item"][data-highlighted] {
+  background-color: var(--accent);
+  color: var(--accent-foreground);
+}
+
+[data-slot="combobox-list"] {
+  max-height: min(15rem, var(--available-height, 15rem));
+}
+
+[data-slot="input-group-control"] {
+  box-shadow: none;
+}

@@ -2,182 +2,43 @@
   "version": 1,
   "channels": [
     {
-      "id": "iea-news",
-      "name": "国际能源署 IEA",
-      "kind": "website",
-      "category": "国际能源机构",
-      "homepage": "https://www.iea.org/news",
-      "url": "https://www.iea.org/news",
-      "article_path": "/(?:news|commentaries)/[a-z0-9]+(?:-[a-z0-9]+)+/?",
-      "max_items": 8
+      "id": "csrc-news",
+      "name": "中国证监会 · 要闻",
+      "kind": "rss",
+      "category": "证券监管",
+      "homepage": "https://www.csrc.gov.cn/csrc/c100028/common_xq_list.shtml",
+      "url": "https://rsshub-balancer.virworks.moe/gov/csrc/news/c100028/common_xq_list.shtml",
+      "max_items": 12
     },
     {
-      "id": "china-nea",
-      "name": "国家能源局",
-      "kind": "website",
-      "category": "国内监管",
-      "homepage": "https://www.nea.gov.cn/",
-      "url": "https://www.nea.gov.cn/",
-      "article_path": "/[0-9]{8}/[0-9a-f]+/c\\.html",
-      "max_items": 8
+      "id": "szse-rules",
+      "name": "深交所 · 最新规则",
+      "kind": "rss",
+      "category": "交易所规则",
+      "homepage": "https://www.szse.cn/lawrules/index.html",
+      "url": "https://rsshub.cups.moe/szse/rule",
+      "max_items": 12
     },
     {
-      "id": "china-nbs-energy",
-      "name": "国家统计局 · 能源生产",
-      "kind": "website",
-      "category": "国内官方统计",
-      "homepage": "https://www.stats.gov.cn/sj/zxfb/",
-      "url": "https://www.stats.gov.cn/sj/zxfb/",
-      "article_path": "/sj/zxfb/[0-9]{6}/t[0-9]{8}_[0-9]+\\.html",
-      "listing_title_pattern": "能源生产情况|电力生产",
-      "max_items": 4
+      "id": "cls-telegraph",
+      "name": "财联社 · 电报",
+      "kind": "rss",
+      "category": "证券金融资讯",
+      "homepage": "https://www.cls.cn/telegraph",
+      "url": "https://rsshub.cups.moe/cls/telegraph",
+      "max_items": 12
     },
     {
-      "id": "china-ndrc-energy",
-      "name": "国家发展改革委 · 能源政策",
+      "id": "ofgem-press",
+      "name": "英国能源监管机构 Ofgem · 新闻稿",
       "kind": "website",
-      "category": "国内政策",
-      "homepage": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/",
-      "url": "https://www.ndrc.gov.cn/xxgk/zcfb/tz/",
-      "article_path": "/xxgk/zcfb/tz/[0-9]{6}/t[0-9]{8}_[0-9]+(?:_ext)?\\.html",
-      "listing_title_pattern": "能源|电力|电价|电网|光伏|风电|储能|燃煤|天然气|绿证|绿电|煤炭|氢能",
-      "max_items": 6
-    },
-    {
-      "id": "gwec-news",
-      "name": "全球风能理事会 GWEC",
-      "kind": "website",
-      "category": "国际能源机构",
-      "homepage": "https://www.gwec.net/news",
-      "url": "https://www.gwec.net/news",
-      "article_path": "/news/[^/]+/?",
-      "max_items": 5
-    },
-    {
-      "id": "opec-releases",
-      "name": "OPEC 新闻稿",
-      "kind": "website",
-      "category": "国际能源机构",
-      "homepage": "https://www.opec.org/press-releases.html",
-      "url": "https://www.opec.org/press-releases.html",
-      "article_path": "/pr-detail/[^/]+\\.html"
-    },
-    {
-      "id": "irena-releases",
-      "name": "国际可再生能源署 IRENA",
-      "kind": "website",
-      "category": "国际能源机构",
-      "homepage": "https://www.irena.org/News",
-      "url": "https://www.irena.org/News/pressreleases",
-      "article_path": "/News/pressreleases/[0-9]{4}/[^/]+/[^/]+/?"
-    },
-    {
-      "id": "china-gov-policy",
-      "name": "中国政府网 · 能源政策发布",
-      "kind": "website",
-      "category": "国内政策",
-      "homepage": "https://sousuo.www.gov.cn/zcwjk/policyDocumentLibrary",
-      "url": "https://www.gov.cn/zhengce/",
-      "article_path": "/zhengce/(?:content/)?\\d{6}/content_\\d+\\.htm",
-      "max_items": 5,
-      "listing_title_pattern": "能源|电力|电价|电网|风电|光伏|储能|绿色低碳|绿色转型|双碳|可再生|核电|绿电|碳市场|天然气|供电|煤炭"
-    },
-    {
-      "id": "china-carbon-exchange",
-      "name": "上海环境能源交易所 · 全国碳市场每日概况",
-      "kind": "website",
-      "category": "能源交易市场",
-      "homepage": "https://www.cneeex.com/",
-      "url": "https://overview.cneeex.com/qgtpfqjy/mrgk/",
-      "article_path": "/c/\\d{4}-\\d{2}-\\d{2}/\\d+\\.shtml",
-      "max_items": 5,
-      "listing_title_pattern": "全国碳市场|碳排放权|每日行情|交易行情|成交"
-    },
-    {
-      "id": "china-cnea",
-      "name": "中国核能行业协会",
-      "kind": "website",
-      "category": "行业协会",
-      "homepage": "https://www.china-nea.cn/",
-      "url": "https://www.china-nea.cn/site/term/20.html",
-      "article_path": "/site/content/\\d+\\.html",
-      "max_items": 5,
-      "listing_title_pattern": "核|反应堆|聚变|燃料",
-      "summary_from_body": true
-    },
-    {
-      "id": "yun-nan-drc",
-      "name": "云南省发展改革委",
-      "kind": "website",
-      "category": "地方政策",
-      "homepage": "https://yndrc.yn.gov.cn/",
-      "url": "https://yndrc.yn.gov.cn/zwgk/fdzdgknr/tzgg/",
-      "article_path": "/zwgk/fdzdgknr/tzgg/\\d{6}/t\\d{8}_\\d+\\.html",
-      "max_items": 5,
-      "listing_title_pattern": "能源|电力|电价|电网|风电|光伏|储能|绿色低碳|绿色转型|双碳|可再生|核电|绿电|碳市场|天然气|供电|煤炭"
-    },
-    {
-      "id": "shang-hai-drc",
-      "name": "上海市发展改革委 · 能源",
-      "kind": "website",
-      "category": "地方政策",
-      "homepage": "https://fgw.sh.gov.cn/fgw_ny/index.html",
-      "url": "https://fgw.sh.gov.cn/fgw_ny/index.html",
-      "article_path": "/fgw_ny/[0-9]{8}/[0-9a-f]+\\.html"
-    },
-    {
-      "id": "caiso-news",
-      "name": "CAISO · 新闻发布",
-      "kind": "website",
-      "category": "国际电力市场",
-      "homepage": "https://www.caiso.com/about/news/news-releases",
-      "url": "https://www.caiso.com/about/news/news-releases",
-      "article_path": "/about/news/news-releases/[^/]+/?",
-      "article_timezone": "America/Los_Angeles",
-      "article_date_format": "%m/%d/%Y",
+      "category": "能源监管",
+      "homepage": "https://www.ofgem.gov.uk/news-and-insight/press-releases",
+      "url": "https://www.ofgem.gov.uk/news-and-insight/press-releases",
+      "article_path": "/press-release/[^/]+/?",
+      "article_timezone": "Europe/London",
       "summary_from_body": true,
-      "max_items": 5
-    },
-    {
-      "id": "california-energy-commission",
-      "name": "加州能源委员会 CEC",
-      "kind": "website",
-      "category": "国际能源机构",
-      "homepage": "https://www.energy.ca.gov/newsroom/news-releases",
-      "url": "https://www.energy.ca.gov/newsroom/news-releases",
-      "article_path": "/news/[0-9]{4}-[0-9]{2}/[^/]+/?",
-      "article_timezone": "America/Los_Angeles"
-    },
-    {
-      "id": "rmi-research",
-      "name": "落基山研究所 RMI",
-      "kind": "website",
-      "category": "能源研究",
-      "homepage": "https://rmi.org/",
-      "url": "https://rmi.org/our-insights/?focus-areas%5B%5D=Electricity",
-      "article_path": "/resources/[^/]+/?",
-      "max_items": 5,
-      "article_timezone": "America/Denver"
-    },
-    {
-      "id": "china-energy-news",
-      "name": "中国能源报",
-      "kind": "website",
-      "category": "能源媒体",
-      "homepage": "https://www.cnenergynews.cn/",
-      "url": "https://www.cnenergynews.cn/dwdl",
-      "article_path": "/article/[A-Za-z0-9]+",
-      "max_items": 5
-    },
-    {
-      "id": "infolink-prices",
-      "name": "InfoLink Consulting · 光伏现货价格文章",
-      "kind": "website",
-      "category": "新能源产业链价格",
-      "homepage": "https://www.infolink-group.com/",
-      "url": "https://www.infolink-group.com/energy/cn/price-article",
-      "article_path": "/energy-article/cn/pv-spot-price-\\d{8}/?",
-      "max_items": 5
+      "max_items": 3
     }
   ]
 }

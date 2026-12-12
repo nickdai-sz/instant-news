@@ -1378,7 +1378,9 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 「新增渠道」按接入方式显示配置字段。RSS 填订阅地址，Agent Browser 填发布列表地址，可选填文章路径规则；联网搜索按行填写搜索词。RSS 和网站来源默认启用，可在清单中停用。
 
-右上角「立即采集全部」运行已启用的所有任务，任务行内「采集」只运行该渠道。手动采集立即执行，复用正常的时效和收录规则，结果发到本机推送记录。按钮会显示执行状态，运行日志位于收件箱数据库目录下的 `manual-collection.log`。
+渠道清单的 Select 和 Combobox 使用 shadcn/ui。修改组件后，在 `webhook_receiver/controls` 运行 `npm ci && npm run build` 更新静态资源。本地收件箱直接加载构建产物。
+
+右上角「立即采集全部」运行已启用的所有任务。点击渠道所在行「操作」栏的「立即采集」，只运行该渠道。单渠道采集期间还可点击其他渠道，后续任务会依次执行，按钮会显示「采集中」或「排队中」。手动采集复用正常的时效和收录规则，结果发到本机推送记录。运行日志位于收件箱数据库目录下的 `manual-collection.log`。
 
 Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序自动识别同站文章链接，未标明时区的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则，用 `listing_title_pattern` 筛选混合栏目链接，或在跨时区、日期格式有歧义时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
 
