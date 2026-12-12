@@ -108,6 +108,8 @@ export function parseSearchQueries(content: string): SearchQueriesDoc {
       } else if (line.toLowerCase().startsWith('@provider:')) {
         const prov = line.slice(10).trim()
         if (prov) topic.provider = prov
+      } else if (line.toLowerCase().startsWith('@frequency:')) {
+        topic.frequency = line.slice('@frequency:'.length).trim()
       } else if (/^@\d+$/.test(line)) {
         const n = Number.parseInt(line.slice(1), 10)
         if (n > 0) topic.maxItems = n
@@ -175,6 +177,9 @@ export function serializeSearchQueries(doc: SearchQueriesDoc): string {
     }
     if (topic.provider && topic.provider.trim()) {
       lines.push(`@provider:${topic.provider.trim()}`)
+    }
+    if (topic.frequency !== undefined) {
+      lines.push(`@frequency:${topic.frequency.trim()}`)
     }
     if (lines.length > 0) {
       parts.push(lines.join('\n'))

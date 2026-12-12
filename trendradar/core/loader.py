@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional
 import yaml
 
 from .config import parse_multi_account_config, validate_paired_configs
+from .collection_schedule import validate_frequency
 from trendradar.utils.time import DEFAULT_TIMEZONE
 
 
@@ -205,11 +206,21 @@ def _load_rss_config(config_data: Dict) -> Dict:
         "USE_PROXY": advanced_rss.get("use_proxy", False),
         "PROXY_URL": rss_proxy_url,
         "FEEDS": rss.get("feeds", []),
+        "DAILY_ADMISSION": rss.get("daily_admission", False),
+        "ADMISSION_MAX_CANDIDATES": rss.get("admission_max_candidates", 96),
+        "BROWSER": rss.get("browser") or {},
         "FRESHNESS_FILTER": {
             "ENABLED": freshness_filter.get("enabled", True),  # 默认启用
             "MAX_AGE_DAYS": max_age_days,
         },
     }
+
+
+def load_collection_frequency(config_data: Dict) -> str:
+    collection = config_data.get("collection") or {}
+    if not isinstance(collection, dict):
+        raise ValueError("collection 须为配置对象")
+    return validate_frequency(collection.get("default_frequency", "always"), "collection.default_frequency")
 
 
 def _load_web_search_config(config_data: Dict, ai_config: Optional[Dict] = None) -> Dict:
@@ -367,16 +378,29 @@ def _load_display_config(config_data: Dict) -> Dict:
     }
 
 
-def _load_ai_config(config_data: Dict) -> Dict:
+def _load_ai_config(config_data: Dict, config_dir: Optional[Path] = None) -> Dict:
     """加载 AI 模型配置（LiteLLM 格式）"""
     ai_config = config_data.get("ai", {})
 
     timeout_env = _get_env_int_or_none("AI_TIMEOUT")
+    api_key = _get_env_str("AI_API_KEY") or ai_config.get("api_key", "")
+    key_file = _get_env_str("AI_API_KEY_FILE") or ai_config.get("api_key_file", "")
+    if not api_key and key_file:
+        key_path = (config_dir or Path.cwd()) / key_file
+        try:
+            if key_path.stat().st_mode & 0o077:
+                print("[AI] 凭证文件须仅当前用户可读，请检查文件权限")
+            else:
+                api_key = key_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError):
+            print("[AI] 无法读取凭证文件")
 
     return {
         # LiteLLM 核心配置
         "MODEL": _get_env_str("AI_MODEL") or ai_config.get("model", ""),
-        "API_KEY": _get_env_str("AI_API_KEY") or ai_config.get("api_key", ""),
+        "API_KEY": api_key,
         "API_BASE": _get_env_str("AI_API_BASE") or ai_config.get("api_base", ""),
 
         # 生成参数
@@ -684,6 +708,7 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
 
     # 统一调度配置
     config["SCHEDULE"] = _load_schedule_config(config_data)
+    config["COLLECTION_FREQUENCY"] = load_collection_frequency(config_data)
     config["_TIMELINE_DATA"] = _load_timeline_data(
         str(Path(config_path).parent) if config_path else "config"
     )
@@ -697,9 +722,22 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
 
     # RSS 配置
     config["RSS"] = _load_rss_config(config_data)
+    config_dir = Path(config_path).resolve().parent
+    if catalog_path := config_data.get("channels_file"):
+        from trendradar.channels import load_channels
+
+        channels = load_channels(config_dir / catalog_path)
+        config["PLATFORMS"] = [channel for channel in channels if channel["kind"] == "hotlist" and channel["enabled"]]
+        config["RSS"]["FEEDS"] = [channel for channel in channels if channel["kind"] in {"rss", "website"}]
+        config["RSS"]["MATCH_SUMMARY"] = True
+        config["RSS"]["DEDUP_LOOKBACK_DAYS"] = max(
+            3,
+            config["RSS"]["FRESHNESS_FILTER"]["MAX_AGE_DAYS"],
+            *(feed.get("max_age_days") or 0 for feed in config["RSS"]["FEEDS"] if feed["enabled"]),
+        )
 
     # AI 模型共享配置
-    config["AI"] = _load_ai_config(config_data)
+    config["AI"] = _load_ai_config(config_data, config_dir)
 
     # 联网搜索配置（放在 AI 之后，方便 DeepSeek 自动复用 AI_API_KEY）
     config["WEB_SEARCH"] = _load_web_search_config(config_data, ai_config=config["AI"])

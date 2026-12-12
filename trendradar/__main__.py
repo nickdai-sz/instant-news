@@ -9,6 +9,7 @@ TrendRadar 主程序
 import argparse
 import os
 import webbrowser
+from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -16,6 +17,7 @@ from trendradar.context import AppContext
 from trendradar import __version__
 from trendradar.core import load_config
 from trendradar.core.analyzer import convert_keyword_stats_to_platform_stats
+from trendradar.core.collection_schedule import CollectionRun, cached_collection_items, validate_frequency
 from trendradar.crawler import DataFetcher
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, is_within_days, calculate_days_old, format_iso_time_friendly
@@ -1062,8 +1064,10 @@ class NewsAnalyzer:
             print("[RSS] 未配置任何 RSS 源")
             return None, None, None, set()
 
+        collection = None
         try:
             from trendradar.crawler.rss import RSSFetcher, RSSFeedConfig
+            from trendradar.storage.base import RSSData
 
             # 构建 RSS 源配置
             feeds = []
@@ -1083,13 +1087,23 @@ class NewsAnalyzer:
                         print(f"[警告] RSS feed '{feed_id}' 的 max_age_days 格式错误：{max_age_days_raw}")
                         max_age_days = None
 
+                kind = feed_config.get("kind", "")
+                article_path = feed_config.get("article_path", "")
+                default_max_items = 10 if kind == "website" else 50
                 feed = RSSFeedConfig(
                     id=feed_config.get("id", ""),
                     name=feed_config.get("name", ""),
                     url=feed_config.get("url", ""),
-                    max_items=feed_config.get("max_items", 50),
+                    max_items=feed_config.get("max_items", default_max_items),
                     enabled=feed_config.get("enabled", True),
                     max_age_days=max_age_days,  # None=使用全局，0=禁用，>0=覆盖
+                    article_path=article_path,
+                    kind=kind,
+                    article_timezone=feed_config.get("article_timezone", ""),
+                    listing_title_pattern=feed_config.get("listing_title_pattern", ""),
+                    article_date_format=feed_config.get("article_date_format", ""),
+                    summary_from_body=feed_config.get("summary_from_body", False),
+                    frequency=feed_config.get("frequency"),
                 )
                 if feed.id and feed.url and feed.enabled:
                     feeds.append(feed)
@@ -1097,6 +1111,26 @@ class NewsAnalyzer:
             if not feeds:
                 print("[RSS] 没有启用的 RSS 源")
                 return None, None, None, set()
+
+            self._rss_source_total = len(feeds)
+            self._rss_source_failed = 0
+            now = self.ctx.get_time()
+            default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+            frequencies = {
+                feed.id: validate_frequency(
+                    feed.frequency if feed.frequency is not None else default_frequency, f"网页渠道 {feed.id} 的 frequency"
+                ) if feed.uses_browser else "always"
+                for feed in feeds
+            }
+            collection = CollectionRun(self.storage_manager.data_dir, "website", now, frequencies)
+            feeds = [feed for feed in feeds if feed.id in collection.due]
+            if skipped := self._rss_source_total - len(feeds):
+                print(f"[Agent Browser] 本轮跳过 {skipped} 个网站采集任务")
+            if not feeds:
+                if self.report_mode == "incremental":
+                    return None, None, None, set()
+                cached = RSSData(date=now.date().isoformat(), crawl_time=now.strftime("%H:%M"), items={})
+                return self._process_rss_data_by_mode(cached, cached_times=collection.cached_times)
 
             # 创建抓取器
             rss_config = self.ctx.rss_config
@@ -1109,6 +1143,9 @@ class NewsAnalyzer:
             freshness_enabled = freshness_config.get("ENABLED", True)
             default_max_age_days = freshness_config.get("MAX_AGE_DAYS", 3)
 
+            daily_admission = rss_config.get("DAILY_ADMISSION", False)
+            skip_before_date = now.date() - timedelta(days=2) if daily_admission else None
+
             fetcher = RSSFetcher(
                 feeds=feeds,
                 request_interval=rss_config.get("REQUEST_INTERVAL", 2000),
@@ -1118,20 +1155,43 @@ class NewsAnalyzer:
                 timezone=timezone,
                 freshness_enabled=freshness_enabled,
                 default_max_age_days=default_max_age_days,
+                require_publication_date=daily_admission,
+                browser_config=rss_config.get("BROWSER"),
+                skip_before_date=skip_before_date,
             )
 
             # 抓取数据
             rss_data = fetcher.fetch_all()
+            rss_data.dedup_lookback_days = rss_config.get("DEDUP_LOOKBACK_DAYS", 0)
 
-            self._rss_source_total = len(feeds)
             self._rss_source_failed = len(rss_data.failed_ids)
+
+            has_pending_admission = False
+            if daily_admission:
+                from trendradar.ai.client import AIClient
+                from trendradar.crawler.rss.admission import admit_articles
+
+                admission = admit_articles(
+                    data=rss_data,
+                    client=AIClient(self.ctx.config["AI"]),
+                    word_rules=self.ctx.load_frequency_words(self.frequency_file),
+                    zone_name=timezone,
+                    observed_at=self.ctx.get_time(),
+                    db_path=Path(self.ctx.config["STORAGE"]["LOCAL"]["DATA_DIR"]) / "article_admission.db",
+                    max_candidates=rss_config["ADMISSION_MAX_CANDIDATES"],
+                )
+                has_pending_admission = bool(admission["model_pending"] or admission["model_deferred"])
 
             # 保存到存储后端
             if self.storage_manager.save_rss_data(rss_data):
+                if not has_pending_admission:
+                    collection.record_success(
+                        set(rss_data.items) - set(rss_data.failed_ids), rss_data.date, rss_data.crawl_time,
+                    )
                 print(f"[RSS] 数据已保存到存储后端")
 
                 # 处理 RSS 数据（按模式过滤）并返回用于合并推送
-                return self._process_rss_data_by_mode(rss_data)
+                return self._process_rss_data_by_mode(rss_data, cached_times=collection.cached_times)
             else:
                 print(f"[RSS] 数据保存失败")
                 return None, None, None, set()
@@ -1143,8 +1203,13 @@ class NewsAnalyzer:
         except Exception as e:
             print(f"[RSS] 抓取失败: {e}")
             return None, None, None, set()
+        finally:
+            if collection is not None:
+                collection.close()
 
-    def _process_rss_data_by_mode(self, rss_data) -> Tuple[Optional[List[Dict]], Optional[List[Dict]], Optional[List[Dict]], set]:
+    def _process_rss_data_by_mode(
+        self, rss_data, cached_times: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]], Optional[List[Dict]], set]:
         """
         按报告模式处理 RSS 数据，返回与热榜相同格式的统计结构
 
@@ -1189,10 +1254,19 @@ class NewsAnalyzer:
             new_items_dict = self.storage_manager.detect_new_rss_items(rss_data)
             if new_items_dict:
                 raw_rss_items = self._convert_rss_items_to_list(new_items_dict, rss_data.id_to_name)
+        elif self.ctx.rss_config.get("DAILY_ADMISSION"):
+            raw_rss_items = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
         elif self.report_mode == "current":
             latest_data = self.storage_manager.get_latest_rss_data(rss_data.date)
-            if latest_data:
-                raw_rss_items = self._convert_rss_items_to_list(latest_data.items, latest_data.id_to_name)
+            items = latest_data.items if latest_data else {}
+            names = latest_data.id_to_name if latest_data else {}
+            if cached_times:
+                stored = self.storage_manager.get_rss_data(rss_data.date)
+                if stored:
+                    items = {**items, **cached_collection_items(stored, cached_times)}
+                    names = {**names, **stored.id_to_name}
+            if items:
+                raw_rss_items = self._convert_rss_items_to_list(items, names)
         else:  # daily
             all_data = self.storage_manager.get_rss_data(rss_data.date)
             if all_data:
@@ -1328,7 +1402,7 @@ class NewsAnalyzer:
         # 获取新鲜度过滤配置
         rss_config = self.ctx.rss_config
         freshness_config = rss_config.get("FRESHNESS_FILTER", {})
-        freshness_enabled = freshness_config.get("ENABLED", True)
+        freshness_enabled = freshness_config.get("ENABLED", True) and not rss_config.get("DAILY_ADMISSION")
         default_max_age_days = freshness_config.get("MAX_AGE_DAYS", 3)
         timezone = self.ctx.config.get("TIMEZONE", DEFAULT_TIMEZONE)
         debug_mode = self.ctx.config.get("DEBUG", False)
@@ -1375,6 +1449,7 @@ class NewsAnalyzer:
                     "published_at": item.published_at,
                     "summary": item.summary,
                     "author": item.author,
+                    "match_summary": rss_config.get("MATCH_SUMMARY", False),
                 })
 
         # 输出过滤统计
@@ -1484,22 +1559,11 @@ class NewsAnalyzer:
                     )
 
         if not should_fetch_now:
-            # 不发起新请求时，在 daily/current 模式下尝试读取当天已存结果用于汇总报告
-            if self.report_mode == "incremental":
-                return None, None
-            cached_data = (
-                self.storage_manager.get_latest_search_data(today_str)
-                if self.report_mode == "current"
-                else self.storage_manager.get_search_data(today_str)
-            )
-            if not cached_data:
-                return None, None
-            self._search_topic_total = len(cached_data.items)
-            self._search_topic_failed = len(cached_data.failed_ids)
-            return self._process_web_search_data_by_mode(cached_data, new_items_dict=None)
+            return self._cached_web_search_data(today_str)
 
+        collection = None
         try:
-            from trendradar.crawler.search import load_search_queries, WebSearchFetcher
+            from trendradar.crawler.search import load_search_queries, resolve_search_queries_path, WebSearchFetcher
 
             queries_file = (
                 (schedule.search_file if schedule and schedule.search_file else None)
@@ -1511,6 +1575,21 @@ class NewsAnalyzer:
             if not topics:
                 print("[联网搜索] 未在搜索任务文件中找到有效搜索主题")
                 return None, None
+
+            topics_order = [topic.id for topic in topics]
+            self._search_topic_total = len(topics)
+            self._search_topic_failed = 0
+            default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+            frequencies = {topic.id: topic.frequency or default_frequency for topic in topics}
+            collection = CollectionRun(
+                self.storage_manager.data_dir, "search", self.ctx.get_time(), frequencies,
+                scope=str(resolve_search_queries_path(queries_file).resolve()),
+            )
+            topics = [topic for topic in topics if topic.id in collection.due]
+            if skipped := self._search_topic_total - len(topics):
+                print(f"[联网搜索] 本轮跳过 {skipped} 个搜索主题")
+            if not topics:
+                return self._cached_web_search_data(today_str, collection.cached_times)
 
             # 合并代理配置
             fetcher_ws_config = dict(ws_config)
@@ -1528,7 +1607,6 @@ class NewsAnalyzer:
             )
 
             search_data = fetcher.fetch_all()
-            self._search_topic_total = len(topics)
             self._search_topic_failed = len(search_data.failed_ids)
 
             # 在保存前先基于历史库检测新增（支持跨天去重）
@@ -1537,6 +1615,9 @@ class NewsAnalyzer:
             )
 
             if self.storage_manager.save_search_data(search_data):
+                collection.record_success(
+                    set(search_data.items) - set(search_data.failed_ids), search_data.date, search_data.crawl_time,
+                )
                 print("[联网搜索] 数据已保存到存储后端")
 
                 # 记录时间段内已完成一次联网搜索
@@ -1550,7 +1631,7 @@ class NewsAnalyzer:
                     scheduler.record_execution(schedule.period_key, "search", today_str)
 
                 return self._process_web_search_data_by_mode(
-                    search_data, new_items_dict=new_items_dict, topics_order=[t.id for t in topics]
+                    search_data, new_items_dict=new_items_dict, topics_order=topics_order, cached_times=collection.cached_times,
                 )
             else:
                 print("[联网搜索] 数据保存失败")
@@ -1565,12 +1646,33 @@ class NewsAnalyzer:
                 import traceback
                 traceback.print_exc()
             return None, None
+        finally:
+            if collection is not None:
+                collection.close()
+
+    def _cached_web_search_data(
+        self, date_str: str, cached_times: Optional[Dict[str, str]] = None,
+    ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]]]:
+        if self.report_mode == "incremental":
+            return None, None
+        cached_data = (
+            self.storage_manager.get_latest_search_data(date_str)
+            if self.report_mode == "current" and not cached_times
+            else self.storage_manager.get_search_data(date_str)
+        )
+        if not cached_data:
+            return None, None
+        if not self._search_topic_total:
+            self._search_topic_total = len(cached_data.items)
+        self._search_topic_failed = len(cached_data.failed_ids)
+        return self._process_web_search_data_by_mode(cached_data, cached_times=cached_times)
 
     def _process_web_search_data_by_mode(
         self,
         search_data,
         new_items_dict: Optional[Dict] = None,
         topics_order: Optional[List[str]] = None,
+        cached_times: Optional[Dict[str, str]] = None,
     ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]]]:
         """按当前报告模式整理联网搜索结果为统一展示结构"""
         search_display_enabled = (
@@ -1596,11 +1698,22 @@ class NewsAnalyzer:
             id_to_query = search_data.id_to_query
             id_to_provider = search_data.id_to_provider
         elif self.report_mode == "current":
-            latest_data = self.storage_manager.get_latest_search_data(search_data.date) or search_data
-            base_items_dict = latest_data.items
+            latest_data = self.storage_manager.get_latest_search_data(search_data.date)
+            if latest_data is None:
+                latest_data = search_data
+                base_items_dict = {} if cached_times else search_data.items
+            else:
+                base_items_dict = latest_data.items
             id_to_name = {**latest_data.id_to_name, **search_data.id_to_name}
             id_to_query = {**latest_data.id_to_query, **search_data.id_to_query}
             id_to_provider = {**latest_data.id_to_provider, **search_data.id_to_provider}
+            if cached_times:
+                stored = self.storage_manager.get_search_data(search_data.date)
+                if stored:
+                    base_items_dict = {**base_items_dict, **cached_collection_items(stored, cached_times)}
+                    id_to_name.update(stored.id_to_name)
+                    id_to_query.update(stored.id_to_query)
+                    id_to_provider.update(stored.id_to_provider)
         else:  # daily
             all_data = self.storage_manager.get_search_data(search_data.date) or search_data
             base_items_dict = all_data.items

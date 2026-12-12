@@ -47,22 +47,18 @@
 # ───────────────────────────────────────────────────────────────
 #                        搜索任务区
 # ───────────────────────────────────────────────────────────────
-# 空一行 = 开启一个新的搜索任务。下面给出 3 个常见写法示例，按需修改即可：
+# 空一行 = 开启一个新的搜索任务。同一主题的中文和英文查询结果会合并去重。
 
 [SEARCH_TOPICS]
 
-# 示例 1：简单直白写法 —— 写上名字和想搜的内容
-[人工智能产业政策]
-人工智能 算力基础设施 国家发改委 工信部 最新政策
-人工智能 行业应用 补贴 试点政策
-@8
-~7d
+[能源市场与政策]
+中国能源市场重大事件 电力供需 油气价格 能源政策 新能源
+global energy market major events oil gas power prices supply disruption energy policy
 
-# 示例 2：只看政府官网（加上 site:gov.cn）
-[低空经济最新政策]
-低空经济 最新政策 试点 site:gov.cn
-@5
-~14d
+[宏观经济与政策]
+中国宏观经济重大事件 央行利率 财政政策 GDP 通胀 就业
+global macroeconomic events central bank rates fiscal policy inflation GDP jobs
 
-# 示例 3：只写一行也能直接搜（不写 [主题名] 时，直接用这一行当标题）
-DeepSeek 最新模型 发布 更新
+[核能产业与政策]
+中国核能重大事件 核电审批 开工 并网 核安全监管 核燃料供应
+global nuclear energy major events reactor approvals new builds nuclear regulation uranium supply

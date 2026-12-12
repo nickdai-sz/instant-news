@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <title>TrendRadar · 推送记录</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/inbox.css">
+  <script src="/inbox.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="container app-header-inner">
+      <div class="header-left">
+        <a class="brand-link" href="/">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24">
+              <path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/>
+              <path d="M4 6h.01"/>
+              <path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/>
+              <path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/>
+              <path d="M12 18h.01"/>
+              <path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/>
+              <circle cx="12" cy="12" r="2"/>
+              <path d="m13.41 10.59 5.66-5.66"/>
+            </svg>
+          </span>
+          <span class="brand-text">TrendRadar</span>
+        </a>
+        <span class="ui-separator-v" aria-hidden="true"></span>
+        <nav class="app-nav" aria-label="主导航">
+          <a href="/" aria-current="page">
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
+              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+            </svg>
+            <span>推送记录</span>
+          </a>
+          <a href="/channels">
+            <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 11a9 9 0 0 1 9 9"/>
+              <path d="M4 4a16 16 0 0 1 16 16"/>
+              <circle cx="5" cy="19" r="1"/>
+            </svg>
+            <span>渠道清单</span>
+          </a>
+        </nav>
+      </div>
+      <div class="header-right">
+        <button type="button" class="ui-btn" data-variant="ghost" data-size="icon" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
+          <svg class="ui-icon ui-icon-sm icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+          <svg class="ui-icon ui-icon-sm icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container page-main">
+    <section class="page-header">
+      <div class="page-title-group">
+        <h1 class="page-title">推送记录</h1>
+        <p class="page-description">查看已去重的本地 Webhook 推送批次、来源方式与原始正文。</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="ui-btn" data-variant="outline" data-size="sm" id="toggle-all" hidden>全部展开</button>
+        <button type="button" class="ui-btn" data-variant="outline" id="refresh">
+          <svg class="ui-icon ui-icon-sm" id="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+            <path d="M21 3v5h-5"/>
+          </svg>
+          <span>刷新记录</span>
+        </button>
+      </div>
+    </section>
+
+    <form id="search-form" class="search-bar" role="search">
+      <label class="sr-only" for="keyword">搜索标题或正文</label>
+      <div class="ui-input-group">
+        <svg class="ui-icon ui-icon-sm ui-input-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/>
+          <path d="m21 21-4.3-4.3"/>
+        </svg>
+        <input class="ui-input" type="search" id="keyword" name="q" placeholder="搜索推送标题或正文关键词…" maxlength="200" autocomplete="off">
+        <span class="ui-input-trailing">
+          <button type="button" class="ui-input-clear" id="clear-search" aria-label="清空搜索" hidden>
+            <svg class="ui-icon ui-icon-xs" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+            </svg>
+          </button>
+          <kbd class="ui-kbd" id="search-kbd" aria-hidden="true">/</kbd>
+        </span>
+      </div>
+      <button type="submit" class="ui-btn" id="search-submit">查询</button>
+    </form>
+
+    <div class="results-meta">
+      <p id="status" role="status" aria-live="polite">正在读取记录…</p>
+      <div class="results-meta-right">
+        <p id="updated"></p>
+      </div>
+    </div>
+
+    <div id="records" class="record-list" aria-label="推送记录"></div>
+
+    <div id="empty" class="empty-state" hidden>
+      <span class="empty-icon" aria-hidden="true">
+        <svg class="ui-icon" viewBox="0 0 24 24">
+          <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/>
+          <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>
+        </svg>
+      </span>
+      <p class="empty-title" id="empty-title">暂无推送记录</p>
+      <p class="empty-desc" id="empty-desc">收到新的 Webhook 推送后会自动显示在这里。</p>
+      <button type="button" class="ui-btn" data-variant="outline" data-size="sm" id="reset-search" hidden>清除筛选</button>
+    </div>
+
+    <nav id="pager" class="ui-pagination" aria-label="结果分页" hidden>
+      <button type="button" class="ui-btn" data-variant="ghost" data-size="sm" id="previous">
+        <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        <span>上一页</span>
+      </button>
+      <div class="ui-page-pages" id="page-numbers"></div>
+      <button type="button" class="ui-btn" data-variant="ghost" data-size="sm" id="next">
+        <span>下一页</span>
+        <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+    </nav>
+  </main>
+
+  <template id="record-template">
+    <details class="record-card">
+      <summary class="record-summary">
+        <span class="record-summary-left">
+          <svg class="ui-icon ui-icon-sm record-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"/>
+          </svg>
+          <span class="record-identity">
+            <span class="record-title"></span>
+            <span class="record-badges"></span>
+          </span>
+        </span>
+        <span class="record-summary-right">
+          <span class="ui-badge record-count" data-variant="secondary" hidden></span>
+          <time class="record-time"></time>
+        </span>
+      </summary>
+      <div class="record-panel">
+        <div class="record-panel-bar">
+          <div class="record-meta-chips"></div>
+          <div class="record-panel-actions">
+            <button type="button" class="ui-btn record-mode-btn" data-variant="ghost" data-size="xs">查看原文</button>
+            <button type="button" class="ui-btn record-copy-btn" data-variant="ghost" data-size="xs">复制</button>
+          </div>
+        </div>
+        <div class="record-body"></div>
+        <pre class="record-raw" hidden></pre>
+      </div>
+    </details>
+  </template>
+
+  <div class="toast-viewport" id="toast-viewport" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

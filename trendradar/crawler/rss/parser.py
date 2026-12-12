@@ -9,7 +9,7 @@ import re
 import html
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from email.utils import parsedate_to_datetime
 
@@ -35,7 +35,7 @@ class ParsedRSSItem:
 class RSSParser:
     """RSS 解析器"""
 
-    def __init__(self, max_summary_length: int = 500):
+    def __init__(self, max_summary_length: int = 500, require_publication_date: bool = False):
         """
         初始化解析器
 
@@ -46,6 +46,7 @@ class RSSParser:
             raise ImportError("RSS 解析需要安装 feedparser: pip install feedparser")
 
         self.max_summary_length = max_summary_length
+        self.require_publication_date = require_publication_date
 
     def parse(self, content: str, feed_url: str = "") -> List[ParsedRSSItem]:
         """
@@ -141,7 +142,9 @@ class RSSParser:
 
         # 发布时间（ISO 8601 格式）
         published_at = None
-        date_str = item_data.get("date_published") or item_data.get("date_modified")
+        date_str = item_data.get("date_published")
+        if not date_str and not self.require_publication_date:
+            date_str = item_data.get("date_modified")
         if date_str:
             published_at = self._parse_iso_date(date_str)
 
@@ -179,15 +182,16 @@ class RSSParser:
 
     def _parse_iso_date(self, date_str: str) -> Optional[str]:
         """解析 ISO 8601 日期格式"""
-        if not date_str:
+        if not isinstance(date_str, str) or not date_str.strip():
             return None
+        date_str = date_str.strip()
 
         try:
             # 处理常见的 ISO 8601 格式
             # 替换 Z 为 +00:00
             date_str = date_str.replace("Z", "+00:00")
             dt = datetime.fromisoformat(date_str)
-            return dt.isoformat()
+            return date_str if len(date_str) == 10 else dt.isoformat()
         except (ValueError, TypeError):
             pass
 
@@ -246,7 +250,7 @@ class RSSParser:
         published_at = self._parse_date(entry)
         summary = self._parse_summary(entry)
         author = self._parse_author(entry)
-        guid = entry.get("id") or entry.get("guid", {}).get("value") or url
+        guid = entry.get("id") or url
 
         return ParsedRSSItem(
             title=title,
@@ -257,9 +261,10 @@ class RSSParser:
             guid=guid,
         )
 
-    def _clean_text(self, text: str) -> str:
+    @staticmethod
+    def _clean_text(text: str) -> str:
         """清理文本"""
-        if not text:
+        if not isinstance(text, str) or not text:
             return ""
 
         # 解码 HTML 实体
@@ -276,17 +281,29 @@ class RSSParser:
     def _parse_date(self, entry: Any) -> Optional[str]:
         """解析发布日期"""
         # feedparser 会自动解析日期到 published_parsed
-        date_struct = entry.get("published_parsed") or entry.get("updated_parsed")
+        date_str = entry.get("published")
+        date_struct = entry.get("published_parsed")
+        if not self.require_publication_date:
+            date_str = date_str or entry.get("updated")
+            date_struct = date_struct or entry.get("updated_parsed")
+        if isinstance(date_str, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_str.strip()):
+            return date_str.strip()
+        if self.require_publication_date and isinstance(date_str, str):
+            if iso_date := self._parse_iso_date(date_str):
+                return iso_date
+            try:
+                return parsedate_to_datetime(date_str).isoformat()
+            except (ValueError, TypeError):
+                pass
 
         if date_struct:
             try:
-                dt = datetime(*date_struct[:6])
+                dt = datetime(*date_struct[:6], tzinfo=timezone.utc)
                 return dt.isoformat()
             except (ValueError, TypeError):
                 pass
 
         # 尝试手动解析
-        date_str = entry.get("published") or entry.get("updated")
         if date_str:
             try:
                 dt = parsedate_to_datetime(date_str)

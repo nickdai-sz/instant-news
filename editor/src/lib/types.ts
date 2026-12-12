@@ -110,6 +110,7 @@ export interface SearchTopic {
   maxItems?: number
   freshnessDays?: number
   provider?: string
+  frequency?: string
 }
 
 export interface SearchQueriesDoc {

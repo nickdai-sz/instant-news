@@ -587,6 +587,9 @@ def count_rss_frequency(
     for item in rss_items:
         title = item.get("title", "")
         url = item.get("url", "")
+        match_text = title
+        if item.get("match_summary") and item.get("summary"):
+            match_text = f"{title}\n{item['summary']}"
 
         # 去重
         if url and url in processed_urls:
@@ -595,11 +598,11 @@ def count_rss_frequency(
             processed_urls.add(url)
 
         # 使用统一的匹配逻辑
-        if not matches_word_groups(title, word_groups, filter_words, global_filters):
+        if not matches_word_groups(match_text, word_groups, filter_words, global_filters):
             continue
 
         # 找到匹配的词组
-        title_lower = title.lower()
+        title_lower = match_text.lower()
         for group in word_groups:
             required_words = group["required"]
             normal_words = group["normal"]
@@ -653,6 +656,8 @@ def count_rss_frequency(
                     "mobile_url": "",
                     "is_new": is_new,
                 }
+                if item.get("match_summary"):
+                    title_data.update(published_at=published_at, summary=item.get("summary") or "", author=item.get("author") or "")
                 word_stats[group_key]["titles"].append(title_data)
                 break  # 一个条目只匹配第一个词组
 

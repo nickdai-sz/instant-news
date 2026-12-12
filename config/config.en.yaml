@@ -43,6 +43,10 @@ schedule:
   enabled: false                        # Enable the schedule system (true=on, false=off, default off)
   preset: "morning_evening"             # Preset template name (see above)
 
+collection:
+  default_frequency: "daily"          # Shared by Agent Browser and web search, once per app.timezone day
+                                      # Also accepts 30m, 6h, 2d, or always (every trigger)
+
 
 # ===============================================================
 # 2. Data Source - Hot-list platforms

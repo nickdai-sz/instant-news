@@ -5,7 +5,7 @@
 本模块提供统一的时间处理函数，所有时区相关操作都应使用 DEFAULT_TIMEZONE 常量。
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 import pytz
@@ -119,6 +119,8 @@ def format_iso_time_friendly(
         return ""
 
     try:
+        if len(iso_time) == 10:
+            return date.fromisoformat(iso_time).strftime("%m-%d") if include_date else ""
         dt = _parse_iso_time(iso_time)
 
         # 转换到目标时区

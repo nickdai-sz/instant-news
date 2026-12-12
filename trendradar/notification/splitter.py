@@ -1224,6 +1224,8 @@ def _process_rss_stats_section(
                 formatted_title = f"{first_title_data['title']}"
 
             first_news_line = f"  1. {formatted_title}\n"
+            if format_type == "wework":
+                first_news_line += _rss_article_details(first_title_data)
             if len(stat["titles"]) > 1:
                 first_news_line += "\n"
 
@@ -1264,6 +1266,8 @@ def _process_rss_stats_section(
                 formatted_title = f"{title_data['title']}"
 
             news_line = f"  {j + 1}. {formatted_title}\n"
+            if format_type == "wework":
+                news_line += _rss_article_details(title_data)
             if j < len(stat["titles"]) - 1:
                 news_line += "\n"
 
@@ -1438,6 +1442,8 @@ def _process_rss_new_titles_section(
                 formatted_title = f"{first_title_data['title']}"
 
             first_news_line = f"  1. {formatted_title}\n"
+            if format_type == "wework":
+                first_news_line += _rss_article_details(first_title_data)
 
         # 原子性检查：来源标题 + 第一条新闻必须一起处理
         source_with_first_news = source_header + first_news_line
@@ -1477,6 +1483,8 @@ def _process_rss_new_titles_section(
                 formatted_title = f"{title_data['title']}"
 
             news_line = f"  {j + 1}. {formatted_title}\n"
+            if format_type == "wework":
+                news_line += _rss_article_details(title_data)
 
             test_content = current_batch + news_line
             if len(test_content.encode("utf-8")) + len(base_footer.encode("utf-8")) >= max_bytes:
@@ -1495,6 +1503,16 @@ def _process_rss_new_titles_section(
         current_batch += "\n"
 
     return current_batch, current_batch_has_content, batches
+
+
+def _rss_article_details(item: Dict) -> str:
+    lines = []
+    if author := item.get("author"):
+        lines.append(f"     作者：{author}")
+    if summary := item.get("summary"):
+        excerpt = summary[:220] + ("…" if len(summary) > 220 else "")
+        lines.append(f"     摘要：{excerpt}")
+    return "".join(f"{line}\n" for line in lines)
 
 
 def _format_rss_item_line(

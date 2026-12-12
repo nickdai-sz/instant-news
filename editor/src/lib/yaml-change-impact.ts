@@ -102,6 +102,7 @@ const switches = new Map<string, { on: Copy; off: Copy }>(Object.entries({
 } satisfies Record<string, { on: Copy; off: Copy }>))
 
 const fieldPurposes = new Map<string, Copy>(Object.entries({
+  'collection.default_frequency': ['设置网页渠道和联网搜索主题共用的默认采集频率。', 'Sets the shared default collection frequency for websites and web search topics.'],
   'app.timezone': ['统一控制时间显示、按日归档边界以及定时调度的时区基准。', 'Sets the timezone used for timestamps, daily archiving, and schedule windows.'],
   'schedule.preset': ['定时调度开启后，每次运行采用这套时间线中定义的日计划。', 'When scheduling is enabled, each run follows the day plans in this timeline preset.'],
   'platforms.api_url': ['热榜采集将请求此自定义 API 地址，留空则使用默认公共接口。', 'Hotlist collection fetches data from this custom endpoint (blank uses the default API).'],
@@ -201,6 +202,7 @@ const FIELD_TITLES = new Map<string, Copy>(Object.entries({
   'app.show_version_update': ['版本更新提示', 'Version Update Notice'],
   'schedule.enabled': ['启用定时调度', 'Enable Schedule'],
   'schedule.preset': ['当前调度预设模板', 'Active Schedule Preset'],
+  'collection.default_frequency': ['默认采集频率', 'Default Collection Frequency'],
   'platforms.enabled': ['启用热榜平台采集', 'Enable Hotlist Platforms'],
   'platforms.api_url': ['热榜自定义 API 地址', 'Hotlist API URL'],
   'platforms.sources': ['热榜平台列表', 'Hotlist Platform List'],

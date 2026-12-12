@@ -8,13 +8,16 @@ RSS 抓取器
 import time
 import random
 from dataclasses import dataclass
+from datetime import date
 from typing import List, Dict, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
 from .parser import RSSParser
+from .browser import AgentBrowser, BrowserError
 from trendradar.storage.base import RSSItem, RSSData
-from trendradar.utils.time import get_configured_time, is_within_days, DEFAULT_TIMEZONE
+from trendradar.utils.time import get_configured_time, DEFAULT_TIMEZONE
 
 
 @dataclass
@@ -23,9 +26,21 @@ class RSSFeedConfig:
     id: str                     # 源 ID
     name: str                   # 显示名称
     url: str                    # RSS URL
-    max_items: int = 0          # 最大条目数（0=不限制）
+    max_items: int = 0          # 最大条目数（RSS: 0=不限制；网页渠道: 0=默认10条）
     enabled: bool = True        # 是否启用
     max_age_days: Optional[int] = None  # 文章最大年龄（天），覆盖全局设置；None=使用全局，0=禁用过滤
+    article_path: str = ""              # 网页渠道可选文章路径规则，空值自动发现
+    article_timezone: str = ""          # 官网未带时区时使用该发布者时区
+    listing_title_pattern: str = ""     # 混合发布页的标题预筛规则
+    article_date_format: str = ""       # 官网采用非 ISO 日期时的日期格式
+    summary_from_body: bool = False     # 发布页元描述是站点通用文案时，从正文提取摘要
+    kind: str = ""
+    frequency: Optional[str] = None
+
+    @property
+    def uses_browser(self) -> bool:
+        # 兼容早期使用 article_path 表示网页渠道的内联配置。
+        return self.kind == "website" or (not self.kind and bool(self.article_path))
 
 
 class RSSFetcher:
@@ -41,6 +56,9 @@ class RSSFetcher:
         timezone: str = DEFAULT_TIMEZONE,
         freshness_enabled: bool = True,
         default_max_age_days: int = 3,
+        require_publication_date: bool = False,
+        browser_config: Optional[Dict] = None,
+        skip_before_date: Optional[date] = None,
     ):
         """
         初始化抓取器
@@ -64,8 +82,20 @@ class RSSFetcher:
         self.freshness_enabled = freshness_enabled
         self.default_max_age_days = default_max_age_days
 
-        self.parser = RSSParser()
+        self.parser = RSSParser(require_publication_date=require_publication_date)
         self.session = self._create_session()
+        browser_config = browser_config or {}
+        browser_feeds = [feed for feed in self.feeds if feed.uses_browser]
+        browser_hosts = [host for feed in browser_feeds if (host := urlsplit(feed.url).hostname)]
+        self.browser = AgentBrowser(
+            binary=browser_config.get("binary", "agent-browser"),
+            executable=browser_config.get("executable", ""),
+            timeout=browser_config.get("timeout", 12),
+            interval=browser_config.get("interval", 2),
+            hosts=browser_hosts,
+            default_timezone=self.timezone,
+            skip_before_date=skip_before_date,
+        ) if browser_feeds else None
 
     def _create_session(self) -> requests.Session:
         """创建请求会话"""
@@ -94,82 +124,42 @@ class RSSFetcher:
         Returns:
             (条目列表, 错误信息) 元组
         """
+        mode = "Agent Browser" if feed.uses_browser else "RSS"
         try:
-            # 瞬时请求故障只额外尝试一次，不增加等待。
-            for attempt in range(2):
-                try:
-                    response = self.session.get(feed.url, timeout=self.timeout)
-                    response.raise_for_status()
-                    break
-                except requests.RequestException as e:
-                    error_response = e.response
-                    retryable = isinstance(e, (requests.Timeout, requests.ConnectionError)) and not isinstance(
-                        e, requests.exceptions.SSLError
-                    )
-                    if isinstance(e, requests.HTTPError):
-                        retryable = error_response is not None and error_response.status_code in {
-                            408, 500, 502, 503, 504
-                        }
-                    # 不提前重试带服务端等待指令的失败响应。
-                    if (
-                        not retryable
-                        or attempt == 1
-                        or (error_response is not None and "Retry-After" in error_response.headers)
-                    ):
-                        raise
-
-            parsed_items = self.parser.parse(response.text, feed.url)
-
-            # 限制条目数量（0=不限制）
+            parsed_items = self.browser.fetch(feed) if feed.uses_browser else self._fetch_rss(feed)
             if feed.max_items > 0:
                 parsed_items = parsed_items[:feed.max_items]
-
-            # 转换为 RSSItem（使用配置的时区）
-            now = get_configured_time(self.timezone)
-            crawl_time = now.strftime("%H:%M")
-            items = []
-
-            for parsed in parsed_items:
-                item = RSSItem(
-                    title=parsed.title,
-                    feed_id=feed.id,
-                    feed_name=feed.name,
-                    url=parsed.url,
-                    guid=parsed.guid or "",
-                    published_at=parsed.published_at or "",
-                    summary=parsed.summary or "",
-                    author=parsed.author or "",
-                    crawl_time=crawl_time,
-                    first_time=crawl_time,
-                    last_time=crawl_time,
-                    count=1,
+            crawl_time = get_configured_time(self.timezone).strftime("%H:%M")
+            items = [
+                RSSItem(
+                    title=parsed.title, feed_id=feed.id, feed_name=feed.name, url=parsed.url,
+                    guid=parsed.guid or "", published_at=parsed.published_at or "",
+                    summary=parsed.summary or "", author=parsed.author or "",
+                    crawl_time=crawl_time, first_time=crawl_time, last_time=crawl_time,
                 )
-                items.append(item)
-
-            # 注意：新鲜度过滤已移至推送阶段（_convert_rss_items_to_list）
-            # 这样所有文章都会存入数据库，但旧文章不会推送
-            print(f"[RSS] {feed.name}: 获取 {len(items)} 条")
+                for parsed in parsed_items
+            ]
+            print(f"[{mode}] {feed.name}: 获取 {len(items)} 条")
             return items, None
+        except (requests.RequestException, BrowserError, ValueError) as error:
+            print(f"[{mode}] {feed.name}: {error}")
+            return [], str(error)
 
-        except requests.Timeout:
-            error = f"请求超时 ({self.timeout}s)"
-            print(f"[RSS] {feed.name}: {error}")
-            return [], error
-
-        except requests.RequestException as e:
-            error = f"请求失败: {e}"
-            print(f"[RSS] {feed.name}: {error}")
-            return [], error
-
-        except ValueError as e:
-            error = f"解析失败: {e}"
-            print(f"[RSS] {feed.name}: {error}")
-            return [], error
-
-        except Exception as e:
-            error = f"未知错误: {e}"
-            print(f"[RSS] {feed.name}: {error}")
-            return [], error
+    def _fetch_rss(self, feed):
+        # 瞬时请求故障只额外尝试一次，不提前重试带 Retry-After 的响应。
+        for attempt in range(2):
+            try:
+                response = self.session.get(feed.url, timeout=self.timeout)
+                response.raise_for_status()
+                return self.parser.parse(response.text, feed.url)
+            except requests.RequestException as error:
+                response = error.response
+                retryable = (
+                    isinstance(error, (requests.Timeout, requests.ConnectionError))
+                    and not isinstance(error, requests.exceptions.SSLError)
+                ) or (response is not None and response.status_code in {408, 500, 502, 503, 504})
+                if not retryable or attempt == 1 or (response is not None and "Retry-After" in response.headers):
+                    raise
 
     def fetch_all(self) -> RSSData:
         """
@@ -187,26 +177,29 @@ class RSSFetcher:
         crawl_time = now.strftime("%H:%M")
         crawl_date = now.strftime("%Y-%m-%d")
 
-        print(f"[RSS] 开始抓取 {len(self.feeds)} 个 RSS 源...")
+        print(f"[采集] 开始抓取 {len(self.feeds)} 个渠道")
 
-        for i, feed in enumerate(self.feeds):
-            # 请求间隔（带随机波动）
-            if i > 0:
-                interval = self.request_interval / 1000
-                jitter = random.uniform(-0.2, 0.2) * interval
-                time.sleep(interval + jitter)
-
-            items, error = self.fetch_feed(feed)
-
-            id_to_name[feed.id] = feed.name
-
-            if error:
-                failed_ids.append(feed.id)
-            else:
-                all_items[feed.id] = items
+        try:
+            prev_host = None
+            for feed in self.feeds:
+                curr_host = (urlsplit(feed.url).hostname or "").lower()
+                if not feed.uses_browser and curr_host and curr_host == prev_host and self.request_interval > 0:
+                    interval = self.request_interval / 1000
+                    time.sleep(interval + random.uniform(-0.2, 0.2) * interval)
+                items, error = self.fetch_feed(feed)
+                prev_host = curr_host
+                id_to_name[feed.id] = feed.name
+                if error:
+                    failed_ids.append(feed.id)
+                else:
+                    all_items[feed.id] = items
+        finally:
+            if self.browser:
+                self.browser.close()
+            self.session.close()
 
         total_items = sum(len(items) for items in all_items.values())
-        print(f"[RSS] 抓取完成: {len(all_items)} 个源成功, {len(failed_ids)} 个失败, 共 {total_items} 条")
+        print(f"[采集] 抓取完成: {len(all_items)} 个源成功, {len(failed_ids)} 个失败, 共 {total_items} 条")
 
         return RSSData(
             date=crawl_date,
@@ -267,6 +260,12 @@ class RSSFetcher:
                 max_items=feed_config.get("max_items", 0),  # 0=不限制
                 enabled=feed_config.get("enabled", True),
                 max_age_days=max_age_days,  # None=使用全局，0=禁用，>0=覆盖
+                article_path=feed_config.get("article_path", ""),
+                kind=feed_config.get("kind", ""),
+                article_timezone=feed_config.get("article_timezone", ""),
+                listing_title_pattern=feed_config.get("listing_title_pattern", ""),
+                article_date_format=feed_config.get("article_date_format", ""),
+                summary_from_body=feed_config.get("summary_from_body", False),
             )
             if feed.id and feed.url:
                 feeds.append(feed)
@@ -280,4 +279,6 @@ class RSSFetcher:
             timezone=config.get("timezone", DEFAULT_TIMEZONE),
             freshness_enabled=freshness_enabled,
             default_max_age_days=default_max_age_days,
+            require_publication_date=config.get("daily_admission", False),
+            browser_config=config.get("browser"),
         )

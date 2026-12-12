@@ -8,6 +8,7 @@
 - [SEARCH_TOPICS] 搜索任务区（默认区段）
 - [主题名称] 放在段落第一行作为主题展示名
 - @provider:名称 覆盖全局搜索引擎
+- @frequency:6h 覆盖全局采集频率
 - @数字 覆盖全局每主题最大条数
 - ~数字d / ~数字D 覆盖全局时效天数（如 ~7d、~0d）
 - !词 主题内排除词
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
+from trendradar.core.collection_schedule import validate_frequency
 from trendradar.crawler.search.base import SearchTopicConfig
 
 _SECTION_HEADERS = {"GLOBAL_FILTER", "SEARCH_TOPICS"}
@@ -28,6 +30,8 @@ _PROVIDER_DIRECTIVE_RE = re.compile(r"^@provider:\s*(\S+)$", re.IGNORECASE)
 _MAX_ITEMS_DIRECTIVE_RE = re.compile(r"^@(\d+)$")
 _FRESHNESS_DIRECTIVE_RE = re.compile(r"^~(\d+)[dD]$")
 _EXCLUDE_SITE_LINE_RE = re.compile(r"^-site:\s*(\S+)$", re.IGNORECASE)
+_LINE_BREAK = r"(?:\r\n|\r(?!\n)|(?<!\r)\n)"
+_BLOCK_SEPARATOR = re.compile(rf"({_LINE_BREAK}\s*{_LINE_BREAK})")
 _INLINE_OPERATOR_RE = re.compile(
     r"(?:^|\s)(?:-?site:|after:|before:|filetype:|inurl:|intitle:)\S+",
     re.IGNORECASE,
@@ -117,20 +121,24 @@ def parse_search_queries_content(
     Returns:
         (topics, global_exclude_words, global_exclude_sites)
     """
-    normalized = (content or "").replace("\r\n", "\n").replace("\r", "\n")
-    blocks = [block.strip() for block in re.split(r"\n\s*\n", normalized) if block.strip()]
+    topics, global_exclude_words, global_exclude_sites, _ = _parse_search_blocks(_BLOCK_SEPARATOR.split(content or ""))
+    return topics, global_exclude_words, global_exclude_sites
 
+
+def _parse_search_blocks(blocks):
     topics: List[SearchTopicConfig] = []
     global_exclude_words: List[str] = []
     global_exclude_sites: List[str] = []
 
     current_section = "SEARCH_TOPICS"
     used_ids: Set[str] = set()
+    topic_blocks: dict[str, int] = {}
 
-    for block in blocks:
+    for index in range(0, len(blocks), 2):
+        block = blocks[index]
         lines = [
             line.strip()
-            for line in block.split("\n")
+            for line in re.split(_LINE_BREAK, block)
             if line.strip() and not line.strip().startswith("#")
         ]
         if not lines:
@@ -174,8 +182,13 @@ def parse_search_queries_content(
         max_items: Optional[int] = None
         freshness_days: Optional[int] = None
         provider: Optional[str] = None
+        frequency: Optional[str] = None
 
         for line in lines:
+            if line.lower().startswith("@frequency:"):
+                frequency = validate_frequency(line.partition(":")[2].strip(), "联网搜索主题的 @frequency")
+                continue
+
             provider_match = _PROVIDER_DIRECTIVE_RE.match(line)
             if provider_match:
                 provider = provider_match.group(1).strip().lower()
@@ -211,6 +224,7 @@ def parse_search_queries_content(
 
         resolved_name = topic_name or _derive_topic_name(queries[0])
         topic_id = _make_stable_topic_id(resolved_name or queries[0], used_ids)
+        topic_blocks[topic_id] = index
 
         topics.append(
             SearchTopicConfig(
@@ -222,10 +236,44 @@ def parse_search_queries_content(
                 max_items=max_items,
                 freshness_days=freshness_days,
                 provider=provider,
+                frequency=frequency,
             )
         )
 
-    return topics, global_exclude_words, global_exclude_sites
+    return topics, global_exclude_words, global_exclude_sites, topic_blocks
+
+
+def update_search_topic_frequency(content: str, topic_id: str, frequency: Optional[str]) -> str:
+    """Change only the frequency directive in the selected search topic."""
+    if frequency is not None:
+        validate_frequency(frequency, "采集频率")
+    bom = "\ufeff" if content.startswith("\ufeff") else ""
+    blocks = _BLOCK_SEPARATOR.split(content.removeprefix("\ufeff"))
+    _, _, _, topic_blocks = _parse_search_blocks(blocks)
+    index = topic_blocks[topic_id]
+    block = blocks[index]
+    lines = block.splitlines(keepends=True)
+    directive_positions = [
+        position for position, line in enumerate(lines) if line.strip().lower().startswith("@frequency:")
+    ]
+    if directive_positions:
+        if frequency is not None:
+            position = directive_positions.pop()
+            line = lines[position]
+            indent = line[:len(line) - len(line.lstrip(" \t"))]
+            ending = line[len(line.rstrip("\r\n")):]
+            lines[position] = f"{indent}@frequency:{frequency}{ending}"
+        for position in reversed(directive_positions):
+            del lines[position]
+        blocks[index] = "".join(lines)
+        if not block.endswith(("\n", "\r")):
+            blocks[index] = blocks[index].rstrip("\r\n")
+    elif frequency is not None:
+        match = re.search(_LINE_BREAK, block) or re.search(_LINE_BREAK, content)
+        newline = match[0] if match else "\n"
+        stripped = block.rstrip("\r\n")
+        blocks[index] = f"{stripped}{newline}@frequency:{frequency}{block[len(stripped):]}"
+    return bom + "".join(blocks)
 
 
 def load_search_queries(

@@ -1065,22 +1065,40 @@ class SQLiteStorageMixin:
             # 获取历史数据
             historical_data = self._get_rss_data_impl(current_data.date)
 
-            if not historical_data:
-                # 没有历史数据，所有都是新的
-                return current_data.items.copy()
-
             # 获取当前批次时间
             current_time = current_data.crawl_time
 
             # 收集历史 URL（first_time < current_time 的条目）
             historical_urls: Dict[str, set] = {}
-            for feed_id, rss_list in historical_data.items.items():
-                historical_urls[feed_id] = set()
-                for item in rss_list:
-                    first_time = item.first_time or item.crawl_time
-                    if first_time < current_time:
-                        if item.url:
-                            historical_urls[feed_id].add(item.url)
+            if historical_data:
+                for feed_id, rss_list in historical_data.items.items():
+                    historical_urls[feed_id] = {
+                        item.url for item in rss_list
+                        if item.url and (item.first_time or item.crawl_time) < current_time
+                    }
+
+            if current_data.dedup_lookback_days:
+                pending_urls = {
+                    (feed_id, item.url)
+                    for feed_id, rss_list in current_data.items.items()
+                    for item in rss_list
+                    if item.url and item.url not in historical_urls.get(feed_id, ())
+                }
+                current_date = datetime.strptime(current_data.date, "%Y-%m-%d")
+                for days in range(1, current_data.dedup_lookback_days + 1):
+                    if not pending_urls:
+                        break
+                    date = (current_date - timedelta(days=days)).strftime("%Y-%m-%d")
+                    if not self._db_exists(date, db_type="rss"):
+                        continue
+                    past_data = self._get_rss_data_impl(date)
+                    if not past_data:
+                        continue
+                    for feed_id, rss_list in past_data.items.items():
+                        for item in rss_list:
+                            if (feed_id, item.url) in pending_urls:
+                                historical_urls.setdefault(feed_id, set()).add(item.url)
+                                pending_urls.remove((feed_id, item.url))
 
             # 检查是否有早于当前批次的历史数据
             has_historical_data = any(len(urls) > 0 for urls in historical_urls.values())

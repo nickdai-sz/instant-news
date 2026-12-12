@@ -1348,6 +1348,46 @@ GitHub Pages 在国内访问较慢，[Cloudflare Pages](https://pages.cloudflare
    > - Mac 用户可使用 `bash setup-mac.sh`
    > - 运行前请先编辑 `config/config.yaml` 填写推送渠道等配置，参考下方的基础配置流程
 
+##### 在本机接收 Webhook 推送
+
+在项目根目录启动收件箱。它只监听本机地址，并将首次收到的文章保存到 `output/webhook/deliveries.db`。
+
+```bash
+python3 -B -m webhook_receiver
+```
+
+在另一个终端运行采集，使用通用 Webhook 的默认 JSON 格式（`title` 和 `content`）。
+
+```bash
+GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
+```
+
+打开 [本地推送记录](http://127.0.0.1:8765/)，可刷新、按标题或正文查询，并展开查看消息。收件箱从分批报告中逐篇识别文章。URL 或标准化标题任一已出现时，只展示首次收录。标题比较保留字母、汉字和数字，忽略标点、空格、符号和大小写；展示时使用原始标题。历史消息原文仍保存在 SQLite 中。
+
+推送记录在每篇资讯旁展示 RSS、网页爬取、联网搜索或热榜徽标，折叠时可看到该批包含的获取方式。收件时会结合报告区块和渠道配置保存徽标，历史记录在首次升级时补标。
+
+直接推送单篇文章时可加 `url` 和 `method` 字段。`method` 支持 `rss`、`website`、`search` 和 `hotlist`。POST 响应同时返回 `accepted` 和 `duplicates`。整批已收录时返回 HTTP 200，含新文章时返回 HTTP 201。
+
+收件箱支持 `--port` 和 `--db`。更改端口时，请同时更新 `GENERIC_WEBHOOK_URL`。
+
+本地能源部署使用 macOS `launchd`，每天 23:45（macOS 本地时区设为上海）运行一次。临近午夜执行可覆盖当天大部分发布时间，任务启动后所属的自然日固定。每轮重新读取渠道和关键词文件，`report.mode: incremental` 对新增且通过收录判断的资讯推送 Webhook。每天采集一次会遗漏当次采集后才发布或进入订阅的文章。
+
+##### 能源资讯渠道
+
+渠道配置集中在 [`config/channels.json`](config/channels.json)。采集程序每轮重新读取清单。已有渠道请保留 `id`。安装项目依赖后，可在本机的 [渠道清单](http://127.0.0.1:8765/channels) 新增 RSS 或 Agent Browser 渠道，或启用、停用和删除已有渠道。操作保存到渠道配置，从下一轮采集起生效。尚未接入适配器的结构化数据渠道会显示为待接入。
+
+新增表单只需要渠道名称、接入方式和采集地址。系统生成渠道 ID，来源主页取采集地址所在站点的首页，分类默认为「未分类」。新渠道默认启用，可在清单中停用。
+
+启用的渠道分为 RSS 和 Agent Browser 两种。`kind: rss` 的 `url` 是订阅地址。`kind: website` 的 `url` 是官网发布列表，默认自动识别同站文章链接；无时区偏移的时间戳默认使用全局 `app.timezone`。特殊站点可在 `config/channels.json` 中用 `article_path` 指定文章路径正则、用 `listing_title_pattern` 筛选混合栏目链接，或仅在跨时区/歧义日期格式时填写 `article_timezone`、`article_date_format`。`max_items` 限制每次检查的详情数，网页渠道默认检查前 10 个候选。Agent Browser 使用 `rss.browser` 指定的本机程序和 Chrome，在独立会话中读取渲染后的页面，按域名限制导航频率。渠道遇到访问限制时记录失败。
+
+在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集频率」，可调整全局默认、单个 Agent Browser 渠道或配置文件中的联网搜索主题。也可以点击网站所在行的「采集频率」。默认值保存到 `config/config.yaml` 的 `collection.default_frequency`，网站覆盖保存到 `config/channels.json` 的 `frequency`，搜索主题覆盖保存为对应任务中的 `@frequency:6h`。
+
+`daily` 表示按 `app.timezone` 每个自然日成功执行一次。可用值还包括 `always`（每次触发执行）及 `30m`、`6h`、`2d` 这样的时间间隔。间隔从上一次成功批次的开始时间算起。任务在下次采集程序启动且时间线允许时执行。本地数据目录的 `collection/` 保存运行记录，使用临时运行环境时须保留此目录才能跨次限频。
+
+`rss.daily_admission` 启用后，采集器按上海时区的自然日筛选原站发布时间。仅提供日期的来源采用原站标示的日期，保留其日期精度。程序跳过旧文、未来时间和缺少原站发布日期的内容，再用 `config/frequency_words.txt` 初筛标题和摘要。DeepSeek 根据标题和摘要判定收录、排除或待复核，只有收录条目进入现有的 SQLite 和 Webhook 流程。模型判定和原因可在采集工作目录的 `output/article_admission.db` 查阅，模型调用失败或结果缺失的条目可在当天手动重跑时重新判断。
+
+DeepSeek 凭证可通过 `AI_API_KEY` 或 `ai.api_key_file` 配置。凭证文件使用 `0600` 权限，并保存在 Git 忽略的本地目录中。
+
 ### 1️⃣ 第一步：获取项目代码
 
    点击本仓库页面右上角的绿色 **[Use this template]** 按钮 → 选择 "Create a new repository"。
