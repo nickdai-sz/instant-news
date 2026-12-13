@@ -154,8 +154,22 @@ class BrowserWorker:
 
         target = self.page.locator(args[0]).first
         if command == "click":
+            before_url = self.page.url
+            try:
+                before_text = await self.page.evaluate("() => document.body ? document.body.innerText : ''")
+            except Exception:
+                before_text = ""
             await target.click(timeout=self.timeout_ms)
-            await self.page.wait_for_timeout(600)
+            for _ in range(25):
+                await self.page.wait_for_timeout(150)
+                if self.page.url != before_url:
+                    break
+                try:
+                    current_text = await self.page.evaluate("() => document.body ? document.body.innerText : ''")
+                    if current_text and current_text != before_text:
+                        break
+                except Exception:
+                    break
             try:
                 await self.page.wait_for_load_state("networkidle", timeout=min(self.timeout_ms, 4000))
             except Exception:
