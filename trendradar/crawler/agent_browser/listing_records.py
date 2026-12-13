@@ -37,7 +37,7 @@ def read_listing_snapshot(read_page, host, selectors):
     return page
 
 
-def page_records(page, origin, feed):
+def page_records(page, origin, feed, *, preserve_route_fragment=False):
     rows = {}
     article_path = re.compile(feed.article_path) if feed.article_path else None
     document_hosts = {_normalize_host(host) for host in feed.listing_document_hosts}
@@ -59,7 +59,10 @@ def page_records(page, origin, feed):
                 continue
         if article_path and not article_path.fullmatch(urlsplit(url).path):
             continue
-        if urlsplit(url)._replace(fragment="") == urlsplit(page["url"])._replace(fragment=""):
+        target, current = urlsplit(url), urlsplit(page["url"])
+        if not preserve_route_fragment:
+            target, current = target._replace(fragment=""), current._replace(fragment="")
+        if target == current:
             continue
         title = record["title"].strip()
         if not title:

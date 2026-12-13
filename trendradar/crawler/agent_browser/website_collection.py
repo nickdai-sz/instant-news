@@ -10,10 +10,12 @@ from trendradar.core.collection_progress import report_task
 from trendradar.core.visit_budget import VisitLimitReached
 
 from ..article import ParsedArticle
+from .adapter_loader import load_website_adapter
 from .browser_policy import BrowserError, RestrictedPage, _on_site
-from .listing_records import is_listing_document, page_records
+from .listing_records import is_listing_document
+from .listing_source import AdaptedListingSource, AdapterError, GenericListingSource
 from .listing_window import ListingCoverage, publication_position
-from .pagination import _advance, pagination_end_confirmed, resolve_next_page
+from .pagination import _advance, resolve_next_page
 from .publication_date import parse_publication_date
 from .website import discover_article_urls, extract_url_date, parse_article_with_reason
 
@@ -96,25 +98,9 @@ class WebsiteCollector:
         )
         return article
 
-    def _confirm_listing(self, page):
-        candidates = page.get("article_candidates") or ()
-        if not candidates or self.listing_decider is None:
-            raise BrowserError("无法从页面结构确认主发布列表")
-        selected = self.listing_decider(page)
-        candidate = next((group for group in candidates if type(selected) is int and group["id"] == selected), None)
-        if candidate is None:
-            raise BrowserError("无法从候选区域确认主发布列表")
-        return {
-            **page,
-            "articles": candidate["articles"],
-            "articles_scoped": candidate["scoped"],
-            "article_scope": "semantic",
-            "publication_descending": candidate["publication_descending"],
-        }
-
-    def _fetch_window(self, feed, window):
-        page = self.browser._listing_page(feed.url)
-        origin = urlsplit(page["url"])
+    def _fetch_window(self, feed, window, source):
+        page = source.open(window)
+        origin = urlsplit(source.page_url(page))
         source_zone = feed.article_timezone or self.default_timezone
         document_listing = bool(feed.listing_document_hosts)
         document_window = window
@@ -142,24 +128,21 @@ class WebsiteCollector:
             while True:
                 try:
                     for attempt in range(len(LISTING_RETRY_DELAYS) + 1):
-                        if not _on_site(page["url"], origin):
+                        if not _on_site(source.page_url(page), origin):
                             raise RestrictedPage("翻页后跳转至其他站点")
                         final_attempt = attempt == len(LISTING_RETRY_DELAYS)
-                        if feed.automatic_listing and page.get("article_scope") == "ambiguous" and final_attempt:
-                            page = self._confirm_listing(page)
-                        rows, scoped = page_records(page, origin, feed)
-                        if feed.automatic_listing and page.get("listing_empty_confirmed") and not self.status.pages:
+                        observation = source.observe(page, origin, final_attempt=final_attempt)
+                        rows, scoped = observation.rows, observation.scoped
+                        if observation.empty_confirmed and not self.status.pages:
                             self.status.exhausted = True
                             self.status.stop_reason = "listing_exhausted"
                             return []
-                        fresh = any(url not in seen for url in rows)
-                        if feed.automatic_listing and page.get("article_scope") != "semantic":
-                            fresh = False
+                        fresh = observation.recognized and any(url not in seen for url in rows)
                         if fresh and (scoped or self.status.pages):
                             break
                         if attempt < len(LISTING_RETRY_DELAYS):
                             time.sleep(LISTING_RETRY_DELAYS[attempt])
-                            page = self.browser._listing_snapshot(origin.hostname)
+                            page = source.read(origin)
                     if not fresh:
                         reason = "翻页后未发现新文章链接" if self.status.pages else "渲染后的发布列表没有匹配的文章链接"
                         raise BrowserError(reason)
@@ -195,7 +178,16 @@ class WebsiteCollector:
                             )
                             details_read += 1
                             try:
-                                detail = self._detail_article(detail_browser, origin, url, feed, source_zone)
+                                if source.detail_reader is None:
+                                    detail = self._detail_article(detail_browser, origin, url, feed, source_zone)
+                                else:
+                                    detail = source.read_detail(detail_browser, origin, url)
+                                    if detail and detail.published_at:
+                                        detail.published_at = parse_publication_date(
+                                            detail.published_at, source_zone, feed.article_date_format,
+                                        )
+                            except AdapterError:
+                                raise
                             except BrowserError:
                                 detail = None
                             if position == "uncertain" and detail and detail.published_at:
@@ -220,18 +212,16 @@ class WebsiteCollector:
                         detail_pages=details_read, items=len(articles),
                     )
                     stop_reason = coverage.observe(
-                        page_dates, scoped=scoped, declared=bool(page.get("publication_descending")),
+                        page_dates, scoped=scoped, declared=observation.publication_descending,
                     )
-                    end_confirmed = feed.automatic_listing and pagination_end_confirmed(page)
+                    end_confirmed = source.end_confirmed(page)
                     if end_confirmed or stop_reason:
                         self.status.exhausted = end_confirmed
                         self.status.stop_reason = "listing_exhausted" if end_confirmed else stop_reason
                         if self.status.stop_reason == "window_covered_inferred":
                             print(f"[Agent Browser] {feed.name}: 按已读页面的发布日期顺序提前停止")
                         break
-                    action = resolve_next_page(
-                        page, explicit_next=bool(feed.next_page_selector), decider=self.pagination_decider,
-                    )
+                    action = source.next_page(page)
                     if action is None:
                         if feed.automatic_listing:
                             self.status.stop_reason = "listing_end_unconfirmed"
@@ -244,8 +234,7 @@ class WebsiteCollector:
                         self.status.stop_reason = "item_limit"
                         self.status.error = "达到条数上限，尚未确认已覆盖时间范围"
                         break
-                    _advance(self.browser, origin, page["url"], action)
-                    page = self.browser._listing_snapshot(origin.hostname)
+                    page = source.advance(origin, page, action)
                 except VisitLimitReached as error:
                     self.status.stop_reason = "visit_limit"
                     self.status.error = str(error)
@@ -276,11 +265,26 @@ class WebsiteCollector:
 
     def fetch(self, feed, *, window=None, budget=None):
         self.status = ListingStatus()
+        if feed.automatic_listing and urlsplit(feed.url).scheme == "https":
+            adapter = load_website_adapter(feed.url)
+            if adapter is not None:
+                adapter_browser = self.browser._new_detail_browser(urlsplit(feed.url))
+                try:
+                    source = AdaptedListingSource(adapter_browser, feed, adapter)
+                    return self._fetch_window(feed, window, source)
+                finally:
+                    # Each adapted listing has its own session and shares host throttling.
+                    adapter_browser.last_navigation = {}
+                    adapter_browser.close()
+
         self.browser.configure_listing(
             feed.listing_item_selector, feed.listing_date_selector, feed.listing_scope_selector, feed.next_page_selector,
         )
         if feed.automatic_listing or window is not None or feed.listing_document_hosts:
-            return self._fetch_window(feed, window)
+            source = GenericListingSource(
+                self.browser, feed, listing_decider=self.listing_decider, pagination_decider=self.pagination_decider,
+            )
+            return self._fetch_window(feed, window, source)
         urls, pages_read = self._listing_urls(feed, window, budget)
         if self.status.error:
             print(f"[Agent Browser] {feed.name}: {self.status.error}")

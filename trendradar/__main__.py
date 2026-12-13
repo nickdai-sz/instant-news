@@ -2127,25 +2127,27 @@ class NewsAnalyzer:
 
 def _export_website(args) -> int:
     from datetime import UTC, datetime, time, timedelta
+    from urllib.parse import urlsplit
     from zoneinfo import ZoneInfo
 
     from trendradar.core.publication_window import PublicationWindow
     from trendradar.core.visit_budget import VisitLimitReached
     from trendradar.crawler.agent_browser import AgentBrowser, BrowserError
+    from trendradar.crawler.agent_browser.adapter_loader import canonical_entry_url
     from trendradar.crawler.agent_browser.archive_llm import choose_listing, choose_next
-    from trendradar.crawler.agent_browser.browser_policy import _public_address
     from trendradar.crawler.source import FeedConfig
 
     def listing_identity(url):
-        parts = _public_address(url)
-        if parts and parts.scheme == "https":
-            return parts.hostname, parts.port or 443, parts.path or "/", parts.query
-        return None
+        try:
+            return canonical_entry_url(url)
+        except BrowserError:
+            return None
 
     listing_url = args.collect_website
     identity = listing_identity(listing_url)
     if identity is None:
         raise ValueError("发布列表须使用 HTTPS 地址")
+    hostname = urlsplit(identity).hostname
 
     with redirect_stdout(sys.stderr):
         from trendradar.ai.client import AIClient
@@ -2177,7 +2179,7 @@ def _export_website(args) -> int:
         )
         feed = FeedConfig(
             id=profile.get("id", ""),
-            name=profile.get("name") or identity[0],
+            name=profile.get("name") or hostname,
             url=listing_url,
             kind="website",
             article_path=args.article_path or "",
@@ -2211,7 +2213,7 @@ def _export_website(args) -> int:
         browser = AgentBrowser(
             binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
-            hosts=(identity[0],), default_timezone=timezone,
+            hosts=(hostname,), default_timezone=timezone,
             pagination_decider=decide_next if client else None,
             listing_decider=decide_listing if client else None,
         )

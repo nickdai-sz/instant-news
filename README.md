@@ -1400,11 +1400,32 @@ RSS/Atom 使用订阅源提供的文章字段，JSON Feed 使用 `content_text` 
 python -m trendradar --collect-website 'https://example.org/news/' --days 3 > articles.json
 ```
 
-`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。临时导出默认使用通用识别。排查特定页面时，可以用 `--article-path` 或 `--listing-selector` 限定栏目，用 `--listing-item-selector` 和 `--listing-date-selector` 指定条目位置，用 `--next-page-selector` 指定翻页控件。需要核实完整范围时可用 `--no-listing-newest-first` 关闭排序推断。已独立验证公开日期降序的页面可用 `--listing-newest-first` 声明该顺序。
+`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。临时导出默认使用入口对应的适配器或通用识别。排查特定页面时，可以用 `--article-path` 或 `--listing-selector` 限定栏目，用 `--listing-item-selector` 和 `--listing-date-selector` 指定条目位置，用 `--next-page-selector` 指定翻页控件。需要核实完整范围时可用 `--no-listing-newest-first` 关闭排序推断。已独立验证公开日期降序的页面可用 `--listing-newest-first` 声明该顺序。
 
 JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete` 标明时间范围是否已核实，`listing_exhausted` 标明是否读到列表末页，`stop_reason` 记录停止原因。按观察顺序早停时保留已取得的文章，并输出 `window_covered_inferred` 和 `complete: false`。时间范围未核实时，命令以非零状态退出。访问额度、模型判断、翻页和发布时间核验问题记录在 `errors` 中。
 
 需要导出正文及可识别的作者、附件时，添加 `--include-content`，并配置 AI 模型。`--published-selector` 和 `--content-selector` 用于指定详情页上的发布时间和正文位置，提供任一参数也会启用正文导出。可用 `--article-date-format` 指定站点日期格式，用 `--article-timezone` 指定源站时区。
+
+##### 网站适配器
+
+遇到需要先选择栏目、日期或特殊分页操作的网页，可在 `trendradar/crawler/agent_browser/adapters/` 中新增一个模块。定时、手动采集和默认列表导出都按**入口 URL** 查找模块。域名统一小写，默认 HTTPS 端口省略，空路径补 `/`，路径、查询串和路由片段保留。适配器名称使用规范化 URL 的完整 SHA-256。用下列命令取得文件名。
+
+```bash
+python -c 'import sys; from trendradar.crawler.agent_browser.adapter_loader import adapter_module_name; print(adapter_module_name(sys.argv[1]) + ".py")' 'https://example.org/announcements?type=public#/list'
+```
+
+模块导出 `create_adapter()`，每次采集创建一个实例。通过 `adapter_contract` 导入 `ListingPage` 和 `ListingRecord`。
+
+| 方法 | 职责 |
+| --- | --- |
+| `open(session, window)` | 用 `session.open()` 打开入口，按需选择栏目或日期。 |
+| `read(session)` | 返回 `ListingPage`。使用 `session.read(expression)` 读取页面对象，取其 `url` 及按页面顺序排列的 `ListingRecord(url, title, published, pinned)`。保留发布日期的原始精度。 |
+| `advance(session, next_page)` | 用本页给出的操作标识执行一次翻页。标识由适配器定义，缺少标识时使用 `None`。 |
+| `read_detail(session)`（可选） | 在核心已打开的详情页读取字段，并返回 `ParsedArticle` 或 `None`。未提供此方法时使用通用详情解析。 |
+
+只有在页面提供相应证据时才设置 `publication_descending`、`end_confirmed` 或 `empty_confirmed`。当前发布范围无法逐行核对时，设置 `scoped=False`。页面操作通过会话提供的 `click`、`fill`、`select` 和滚动方法执行，由核心复用访问额度和节流。每次适配采集使用独立浏览器会话。缺少对应模块的入口走通用采集，适配器故障会记录在本渠道的采集结果中。
+
+显式传入列表选择器的诊断导出和 `--include-content` 正文导出使用各自的现有入口。
 
 在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集设置」，可调整各类渠道的默认频率、全局文章时效和单渠道覆盖值。也可点击渠道所在行的频率或「最近 N 天」打开同一弹窗。类型默认频率保存在 `config/config.yaml` 的 `collection.default_frequencies`。RSS 和网站的覆盖值保存在 `config/channels.json` 的 `frequency`，搜索主题的覆盖值保存在对应任务的 `@frequency:6h`。
 
