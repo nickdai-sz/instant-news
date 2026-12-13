@@ -423,6 +423,16 @@
       "id": "website-dabcfef7a7de30c9",
       "category": "未分类",
       "homepage": "https://www.stcn.com/"
+    },
+    {
+      "name": "东方财富A",
+      "kind": "website",
+      "max_visits": 100,
+      "lookback_days": 5,
+      "url": "https://finance.eastmoney.com/a/ccjdd.html",
+      "id": "website-19ac393b62d989d4",
+      "category": "未分类",
+      "homepage": "https://finance.eastmoney.com/"
     }
   ]
 }

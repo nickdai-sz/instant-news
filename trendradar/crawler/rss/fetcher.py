@@ -100,6 +100,8 @@ class RSSFetcher:
             interval=browser_config.get("interval", 2),
             hosts=browser_hosts,
             resource_hosts=resource_hosts,
+            network_policy=browser_config.get("network_policy", "public"),
+            dns_providers=browser_config.get("dns_providers"),
             default_timezone=self.timezone,
             skip_before_date=skip_before_date,
             pagination_decider=pagination_decider,

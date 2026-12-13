@@ -18,6 +18,8 @@ from .browser_policy import (
 )
 from .listing_records import read_listing_snapshot
 from .pagination import _standard_next_page as _standard_next_page
+from .public_dns import parse_dns_providers
+from .public_proxy import PublicNetworkProxy
 from .website_collection import WebsiteCollector
 
 
@@ -28,12 +30,18 @@ PAGE_SNAPSHOT = """JSON.stringify({
     html: document.documentElement.outerHTML.slice(0, 8000000)
 })"""
 
+# Keep page traffic on the HTTP proxy, including loopback URLs and WebRTC.
+PROXIED_CHROME_ARGS = ",".join((
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+))
+
 
 class AgentBrowser:
     def __init__(
         self, binary, executable="", timeout=12, interval=2, hosts=(),
         default_timezone="", skip_before_date=None, pagination_decider=None,
-        listing_decider=None, resource_hosts=(),
+        listing_decider=None, resource_hosts=(), network_policy="public", dns_providers=None,
     ):
         self.binary = os.path.expanduser(binary)
         self.executable = os.path.expanduser(executable)
@@ -41,6 +49,11 @@ class AgentBrowser:
         self.interval = interval
         self.hosts = _expand_allowed_hosts(hosts)
         self.resource_hosts = tuple(resource_hosts)
+        if network_policy not in ("public", "site_only"):
+            raise ValueError("浏览器网络策略须为 public 或 site_only")
+        self.network_policy = network_policy
+        self.dns_providers = parse_dns_providers(dns_providers)
+        self._proxy = None
         self._allowed_domains = ""
         self._navigation_origin = None
         self._collector = WebsiteCollector(
@@ -59,10 +72,22 @@ class AgentBrowser:
         command = [self.binary, "--session", self.session, "--json", "--config", self.config]
         if self.executable:
             command.extend(("--executable-path", self.executable))
-        if allowed_domains := self._allowed_domains or self.hosts:
+        if self.network_policy == "site_only" and (allowed_domains := self._allowed_domains or self.hosts):
             command.extend(("--allowed-domains", allowed_domains))
         if args[0] in {"open", "click"}:
             count_visit()
+        if args[0] == "open" and self._proxy is None:
+            try:
+                self._proxy = PublicNetworkProxy(timeout=self.timeout, dns_providers=self.dns_providers)
+            except (OSError, RuntimeError) as error:
+                self.started = False
+                raise BrowserError("无法启动浏览器的公网代理") from error
+        if self._proxy is not None:
+            command.extend((
+                "--proxy", self._proxy.url,
+                "--proxy-bypass", "<-loopback>",
+                "--args", PROXIED_CHROME_ARGS,
+            ))
         try:
             process = subprocess.run(
                 [*command, *args], env=self.env, capture_output=True, text=True,
@@ -113,7 +138,6 @@ class AgentBrowser:
         allowed_domains = _source_allowed_hosts(host, self.resource_hosts)
         if self._allowed_domains and allowed_domains != self._allowed_domains:
             self._close_session()
-            self.session = f"trendradar-{uuid4().hex[:12]}"
         self._allowed_domains = allowed_domains
         self._navigation_origin = origin
         if self.config is None:
@@ -176,7 +200,8 @@ class AgentBrowser:
         detail_browser = AgentBrowser(
             self.binary, executable=self.executable, timeout=self.timeout, interval=self.interval,
             hosts=(origin.hostname,), resource_hosts=self.resource_hosts,
-            default_timezone=self._collector.default_timezone,
+            default_timezone=self._collector.default_timezone, network_policy=self.network_policy,
+            dns_providers=self.dns_providers,
         )
         detail_browser.last_navigation = self.last_navigation
         return detail_browser
@@ -211,12 +236,18 @@ class AgentBrowser:
         except BrowserError as error:
             print(f"[Agent Browser] 关闭会话失败: {error}")
         finally:
-            if self.config:
-                Path(self.config).unlink(missing_ok=True)
-                self.config = None
-            self.started = False
-            self._allowed_domains = ""
-            self._navigation_origin = None
+            try:
+                if self._proxy is not None:
+                    self._proxy.close()
+            finally:
+                self._proxy = None
+                if self.config:
+                    Path(self.config).unlink(missing_ok=True)
+                    self.config = None
+                self.started = False
+                self.session = f"trendradar-{uuid4().hex[:12]}"
+                self._allowed_domains = ""
+                self._navigation_origin = None
 
     def close(self):
         self._close_session()

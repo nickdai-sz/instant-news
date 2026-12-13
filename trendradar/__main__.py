@@ -2214,6 +2214,8 @@ def _export_website(args) -> int:
             binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
             hosts=(hostname,), default_timezone=timezone,
+            network_policy=settings.get("network_policy", "public"),
+            dns_providers=settings.get("dns_providers"),
             pagination_decider=decide_next if client else None,
             listing_decider=decide_listing if client else None,
         )

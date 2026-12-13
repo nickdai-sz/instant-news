@@ -31,13 +31,18 @@ class GenericBrowserTests(unittest.TestCase):
             _source_allowed_hosts("www.publisher.co.uk,another.org")
 
     def test_changing_publisher_restarts_only_its_browser_session(self):
-        browser = AgentBrowser("browser", hosts=("www.publisher.co.uk", "www.other.org"), interval=0)
+        browser = AgentBrowser(
+            "browser", hosts=("www.publisher.co.uk", "www.other.org"), interval=0, network_policy="site_only",
+        )
 
         def run_command(arguments, **kwargs):
             data = {"url": arguments[-1]} if arguments[-2] == "open" else {}
             return CompletedProcess(arguments, 0, json.dumps({"success": True, "data": data}))
 
-        with patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=run_command) as run:
+        with (
+            patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=run_command) as run,
+            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy") as proxy,
+        ):
             try:
                 browser._navigate("https://www.publisher.co.uk/releases")
                 first_session = browser.session
@@ -49,8 +54,53 @@ class GenericBrowserTests(unittest.TestCase):
                     "*.publisher.co.uk", "*.publisher.co.uk", "*.other.org",
                 ])
                 self.assertEqual(commands[1][-1], "close")
+                self.assertEqual(proxy.call_count, 2)
+                proxy.return_value.close.assert_called_once()
             finally:
                 browser.close()
+            self.assertEqual(proxy.return_value.close.call_count, 2)
+
+    def test_public_policy_routes_chromium_through_the_proxy_without_a_domain_filter(self):
+        browser = AgentBrowser(
+            "browser", interval=0, hosts=("publisher.example",),
+            dns_providers=[{"endpoint": "https://dns.example.org/resolve", "bootstrap_ips": ["223.5.5.5"]}],
+        )
+        url = "https://publisher.example/news"
+        opened = json.dumps({"success": True, "data": {"url": url}})
+        with (
+            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy") as proxy,
+            patch("trendradar.crawler.agent_browser.browser.subprocess.run") as run,
+        ):
+            proxy.return_value.url = "http://127.0.0.1:34217"
+            run.return_value = CompletedProcess([], 0, opened)
+            try:
+                self.assertEqual(browser._navigate(url), url)
+                command = run.call_args.args[0]
+                self.assertNotIn("--allowed-domains", command)
+                self.assertEqual(command[command.index("--proxy") + 1], proxy.return_value.url)
+                self.assertEqual(command[command.index("--proxy-bypass") + 1], "<-loopback>")
+                self.assertEqual(browser.dns_providers[0].endpoint, "https://dns.example.org/resolve")
+                self.assertEqual(browser._new_detail_browser(urlsplit(url)).dns_providers, browser.dns_providers)
+                proxy.assert_called_once_with(timeout=12, dns_providers=browser.dns_providers)
+                flags = command[command.index("--args") + 1].split(",")
+                self.assertIn("--disable-quic", flags)
+                self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", flags)
+            finally:
+                browser.close()
+            proxy.return_value.close.assert_called_once()
+
+    def test_proxy_start_failure_cannot_start_a_direct_browser(self):
+        browser = AgentBrowser("browser", interval=0)
+        with (
+            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy", side_effect=OSError),
+            patch("trendradar.crawler.agent_browser.browser.subprocess.run") as run,
+        ):
+            try:
+                with self.assertRaisesRegex(BrowserError, "公网代理"):
+                    browser._navigate("https://publisher.example/news")
+            finally:
+                browser.close()
+            run.assert_not_called()
 
     def test_allowed_resource_domain_is_not_a_valid_navigation_target(self):
         browser = AgentBrowser("browser", hosts=("www.publisher.co.uk",), interval=0)

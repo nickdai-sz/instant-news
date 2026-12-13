@@ -2,7 +2,7 @@
 
 import re
 from functools import lru_cache
-from ipaddress import ip_address
+from ipaddress import IPv6Address, ip_address, ip_network
 from urllib.parse import urlsplit
 
 from publicsuffixlist import PublicSuffixList
@@ -20,6 +20,13 @@ TRANSIENT_ERROR_MARKERS = (
 )
 DNS_HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
 
+# Keep the special-purpose address rules consistent on supported Python releases.
+_IPV4_PROTOCOL_ASSIGNMENTS = ip_network("192.0.0.0/24")
+_IPV4_PUBLIC_ANYCAST = {ip_address("192.0.0.9"), ip_address("192.0.0.10")}
+_IPV4_TRANSITION = ip_network("192.88.99.0/24")
+_IPV6_UNICAST = ip_network("2000::/3")
+_IPV6_EXCLUDED = (ip_network("2001::/32"), ip_network("2002::/16"), ip_network("3fff::/20"))
+
 
 class BrowserError(ValueError):
     pass
@@ -27,6 +34,26 @@ class BrowserError(ValueError):
 
 class RestrictedPage(BrowserError):
     pass
+
+
+def _is_public_address(value):
+    try:
+        address = ip_address(value)
+    except ValueError:
+        return False
+    if isinstance(address, IPv6Address):
+        if address.scope_id is not None:
+            return False
+        if address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        elif address not in _IPV6_UNICAST or any(address in block for block in _IPV6_EXCLUDED):
+            return False
+    if address.version == 4:
+        if address in _IPV4_PROTOCOL_ASSIGNMENTS:
+            return address in _IPV4_PUBLIC_ANYCAST
+        if address in _IPV4_TRANSITION:
+            return False
+    return address.is_global and not address.is_multicast and not address.is_reserved
 
 
 def _normalize_host(host: str | None) -> str:

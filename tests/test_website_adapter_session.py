@@ -15,7 +15,7 @@ class AdapterSessionTests(unittest.TestCase):
         self.commands = []
 
         def run_command(arguments, **kwargs):
-            offset = arguments.index("--allowed-domains") + 2
+            offset = arguments.index("--args") + 2
             action, *options = arguments[offset:]
             self.commands.append((action, *options))
             if action == "open":
@@ -28,8 +28,11 @@ class AdapterSessionTests(unittest.TestCase):
             return CompletedProcess(arguments, 0, json.dumps({"success": True, "data": data}))
 
         runner = patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=run_command)
+        proxy = patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy")
         runner.start()
+        proxy.start()
         self.addCleanup(runner.stop)
+        self.addCleanup(proxy.stop)
         self.addCleanup(self.browser.close)
         self.session = AdapterSession(self.browser, "https://publisher.example:8443/disclosures/index")
 

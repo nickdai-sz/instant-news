@@ -92,6 +92,12 @@ rss:
   browser:
     binary: "~/.local/bin/agent-browser"
     executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    network_policy: "public"          # public 允许公网资源，site_only 额外按站点限制域名
+    dns_providers:                    # 系统 DNS 只返回虚拟地址时，按顺序查询。[] 关闭回退
+      - endpoint: "https://dns.alidns.com/resolve"
+        bootstrap_ips: ["223.5.5.5", "223.6.6.6"]
+      - endpoint: "https://doh.pub/dns-query"
+        bootstrap_ips: ["1.12.12.12", "120.53.53.53"]
     timeout: 12                       # 单次浏览器命令的页面等待时间，单位秒
     interval: 2                       # 同一域名两次页面导航的最小间隔，单位秒
 
