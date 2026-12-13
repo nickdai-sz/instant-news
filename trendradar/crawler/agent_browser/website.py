@@ -383,6 +383,7 @@ def _min_summary_length(text: str) -> int:
 def parse_article_with_reason(
     body: str, url: str, article_timezone: str = "", article_date_format: str = "",
     summary_from_body: bool = False, *, require_summary: bool = True, explicit_publication_only: bool = False,
+    verified_title: str = "", verified_published_at: str = "",
 ) -> tuple[ParsedArticle | None, str]:
     page = PublisherPage(body)
     metadata = _article_metadata(page.structured)
@@ -393,6 +394,7 @@ def parse_article_with_reason(
         page.meta.get("title"),
         *page.headlines,
         *page.fallback_headlines,
+        verified_title,
     )
     if not title:
         return None, "缺少标题"
@@ -414,6 +416,8 @@ def parse_article_with_reason(
             *page.publication_times,
             *page.fallback_publication_times,
         ]
+    if verified_published_at:
+        date_candidates.insert(0, verified_published_at)
     non_empty_dates = [value.replace("\xa0", " ").strip() for value in date_candidates if isinstance(value, str) and value.strip()]
     published_at = None
     for candidate in non_empty_dates:

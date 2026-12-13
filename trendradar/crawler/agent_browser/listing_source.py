@@ -1,6 +1,6 @@
 """Default and URL-specific ways to observe and traverse publication listings."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from trendradar.core.visit_budget import VisitLimitReached
 
@@ -23,6 +23,7 @@ class ListingObservation:
     recognized: bool = True
     publication_descending: bool = False
     empty_confirmed: bool = False
+    partial_dates: dict[str, str] = field(default_factory=dict)
 
 
 class GenericListingSource:
@@ -60,13 +61,17 @@ class GenericListingSource:
 
     def observe(self, page, origin, *, final_attempt):
         automatic = self.feed.automatic_listing
-        if automatic and page.get("article_scope") == "ambiguous" and final_attempt:
-            page = self._confirm_listing(page)
-        rows, scoped = page_records(page, origin, self.feed)
+        if automatic and final_attempt:
+            scope = page.get("article_scope")
+            if scope == "ambiguous" or (scope == "unscoped" and page.get("article_candidates")):
+                page = self._confirm_listing(page)
+        partial_dates = {}
+        rows, scoped = page_records(page, origin, self.feed, partial_dates=partial_dates)
         return ListingObservation(
             rows, scoped, recognized=not automatic or page.get("article_scope") == "semantic",
             publication_descending=bool(page.get("publication_descending")),
             empty_confirmed=automatic and bool(page.get("listing_empty_confirmed")),
+            partial_dates=partial_dates,
         )
 
     def end_confirmed(self, page):

@@ -153,6 +153,12 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
     ]);
     const datePattern = /^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)(?:(?:[\sT]+|-)\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
     const isDate = value => datePattern.test(value);
+    const monthNumber = '(?:0?[1-9]|1[0-2])';
+    const dayOfMonth = '(?:0?[1-9]|[12][0-9]|3[01])';
+    const partialDatePattern = new RegExp(
+        `^(?:${monthNumber}月${dayOfMonth}日|(?:--)?${monthNumber}[-/]${dayOfMonth})(?:[\\sT]+(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?)?$`
+    );
+    const isPartialDate = value => partialDatePattern.test(value);
     const months = [
         ['jan', 'january'], ['feb', 'february'], ['mar', 'march'], ['apr', 'april'], ['may'], ['jun', 'june'],
         ['jul', 'july'], ['aug', 'august'], ['sep', 'sept', 'september'], ['oct', 'october'], ['nov', 'november'],
@@ -190,16 +196,18 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
         const times = datesOf(row, 'time[datetime], time');
         for (const [value, node] of times) {
             const label = normalizeLabel(node.getAttribute('aria-label') || node.title || '');
-            if (!isDate(value) || label && !publicationLabels.has(label) && !weakerDateLabels.has(label)) times.delete(value);
+            if (!(isDate(value) || isPartialDate(value)) ||
+                label && !publicationLabels.has(label) && !weakerDateLabels.has(label)) times.delete(value);
         }
         return singleDate(times);
     };
 
-    const datedCell = cell => {
+    const datedCell = (cell, acceptPartial = false) => {
         if (!cell || !visible(cell) || cell.closest(editingNodes)) return emptyDate;
         const declared = datesOf(cell, publicationNodes);
         if (declared.size) return singleDate(declared);
-        const value = normalizedVisibleDate(dateValue(cell));
+        const raw = dateValue(cell);
+        const value = normalizedVisibleDate(raw) || (acceptPartial && isPartialDate(raw) ? raw : '');
         if (value) return {node: cell, value};
         const date = elementDate(cell);
         return isDate(date.value) ? date : emptyDate;
@@ -241,7 +249,7 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
                 ? articleLink(row.cells[titleColumn]) : articleLink(row);
             const declared = datesOf(row, publicationNodes);
             let date = singleDate(declared);
-            if (!declared.size && publishedColumn >= 0 && simpleRow(row)) date = datedCell(row.cells[publishedColumn]);
+            if (!declared.size && publishedColumn >= 0 && simpleRow(row)) date = datedCell(row.cells[publishedColumn], true);
             return {row, link, date};
         });
         if (!values.some(({link}) => link)) {
@@ -269,24 +277,29 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
         }
         const hasDates = values.some(({date, link}) => link && date.value);
         const hasPublishedHeader = publishedColumn >= 0;
-        if (!hasDates && !hasPublishedHeader && !(titleColumn >= 0 && values.length >= 2)) return null;
-        const strength = dateColumn >= 0 ? 4 : hasPublishedHeader || hasDates ? 3 : 1;
+        const distinctLinks = new Set(values.filter(({link}) => link).map(({link}) => link.url)).size;
+        const hasTitles = titleColumn >= 0 && values.length >= 2;
+        if (!hasDates && !hasPublishedHeader && !hasTitles && distinctLinks < 2) return null;
+        const strength = dateColumn >= 0 ? 4 : hasPublishedHeader || hasDates ? 3 : hasTitles ? 1 : -1;
         return {container: table, values, strength, kind: 'table'};
     };
 
     const main = 'main, [role="main"]';
     const shortDateFields = 'div, span, small, p, em, strong, b, i, h1, h2, h3, h4, h5, h6';
     const visibleDateField = node => !node.children.length && !node.closest(chrome + ', a, ' + editingNodes)
-        && normalizedVisibleDate(dateValue(node)) && visible(node);
+        && (normalizedVisibleDate(dateValue(node)) || isPartialDate(dateValue(node))) && visible(node);
     const bareDateField = row => {
         const fields = [...row.querySelectorAll(shortDateFields)].filter(visibleDateField);
-        if (fields.length !== 1) return null;
-        const node = fields[0];
+        const complete = fields.filter(node => normalizedVisibleDate(dateValue(node)));
+        const matching = complete.length ? complete : fields;
+        if (matching.length !== 1) return null;
+        const node = matching[0];
         const position = [];
         for (let part = node; part !== row; part = part.parentElement) {
             position.unshift(part.localName + ':' + [...part.parentElement.children].indexOf(part));
         }
-        return {date: {node, value: normalizedVisibleDate(dateValue(node))}, position: position.join('/')};
+        const value = dateValue(node);
+        return {date: {node, value: normalizedVisibleDate(value) || value}, position: position.join('/')};
     };
 
     const schemaType = (value, type) => [value?.['@type']].flat().some(name =>
@@ -335,7 +348,7 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
         return candidates;
     };
 
-    const addGroups = (candidates, rows, article) => {
+    const addGroups = (candidates, rows, kind) => {
         const groups = new Map();
         for (const row of rows) {
             if (!groups.has(row.parentElement)) groups.set(row.parentElement, []);
@@ -344,6 +357,11 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
         for (const [container, members] of groups) {
             const values = members.map(row => ({row, link: articleLink(row), date: elementDate(row)}));
             const linked = values.filter(({link}) => link);
+            const headings = linked.filter(({row}) => row.querySelector(heading));
+            const article = kind === 'article';
+            if (!linked.length || !article && linked.length < 2 &&
+                !(headings.length && linked[0].date.node?.matches(publicationNodes))) continue;
+
             if (linked.length >= 2 && !linked.some(({date}) => date.value)) {
                 const fields = linked.map(({row}) => bareDateField(row));
                 const present = fields.filter(Boolean);
@@ -354,10 +372,32 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
                 }
             }
             const dated = linked.filter(({date}) => date.value);
-            const headings = linked.filter(({row}) => row.querySelector(heading));
-            if (!linked.length || !dated.length && !(article || headings.length >= 2)) continue;
-            if (!article && linked.length < 2 && !(headings.length && dated[0]?.date.node?.matches(publicationNodes))) continue;
-            candidates.push({container, values, strength: dated.length ? 3 : article ? 2 : 1, kind: article ? 'article' : 'list'});
+            const hasCompleteDate = dated.some(({date}) => !isPartialDate(date.value));
+            if (hasCompleteDate || article || headings.length >= 2 || linked.length === 1) {
+                candidates.push({container, values, strength: hasCompleteDate ? 3 : article ? 2 : 1, kind});
+                continue;
+            }
+            const distinctLinks = new Set(linked.map(({link}) => link.url)).size;
+            if (distinctLinks < 2) continue;
+            const repeatedDates = distinctLinks === values.length && dated.length === values.length;
+            candidates.push({container, values, strength: kind === 'list' && repeatedDates ? 0 : -1, kind});
+        }
+    };
+
+    const addCardGroups = (candidates, nodes, rowSelector) => {
+        const parents = new Map();
+        for (const node of nodes) {
+            for (let row = node, level = 0; row && level < 5; row = row.parentElement, level++) {
+                if (!inScope(row) || row.closest(chrome) || row.matches('body, main, [role="main"]')) break;
+                if (!row.matches(rowSelector)) continue;
+                const parent = row.parentElement;
+                if (!parents.has(parent)) parents.set(parent, new Set());
+                parents.get(parent).add(row);
+            }
+        }
+        for (const members of parents.values()) {
+            if (members.size < 2) continue;
+            addGroups(candidates, [...members], 'card');
         }
     };
 
@@ -367,43 +407,61 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
         const articles = visibleList(articleType).filter(row =>
             inScope(row) && !row.closest(chrome) && !row.querySelector(articleType)
         );
-        addGroups(all, articles, true);
+        addGroups(all, articles, 'article');
         const listRows = visibleList('ul > li, ol > li, [role="list"] > [role="listitem"]').filter(row =>
             inScope(row) && !row.closest(chrome) && !row.closest('table') &&
             !row.matches(articleType) && !row.querySelector(articleType)
         );
-        addGroups(all, listRows, false);
+        addGroups(all, listRows, 'list');
 
-        // Neutral card containers become candidates only when their siblings
-        // repeat both the link and date fields. This also keeps wrappers around
-        // several dated sections from taking precedence over those sections.
-        if (!all.some(candidate => candidate.values.some(({link, date}) => link && date.value))) {
-            const parents = new Map();
+        const hasCompleteDate = () => all.some(candidate => candidate.values.some(({link, date}) =>
+            link && date.value && !isPartialDate(date.value)
+        ));
+        if (!hasCompleteDate()) {
             const dates = new Set([
                 ...visibleList(publicationNodes + ', time'),
                 ...[...document.querySelectorAll(shortDateFields)].filter(visibleDateField),
             ]);
-            for (const node of dates) {
-                for (let row = node, level = 0; row && level < 5; row = row.parentElement, level++) {
-                    if (!inScope(row) || row.closest(chrome) || row.matches('body, main, [role="main"]')) break;
-                    const parent = row.parentElement;
-                    if (!parents.has(parent)) parents.set(parent, new Set());
-                    parents.get(parent).add(row);
-                }
-            }
-            for (const members of parents.values()) {
-                if (members.size < 2) continue;
-                addGroups(all, [...members], false);
-            }
+            addCardGroups(all, dates, ':not(li, [role="listitem"])');
         }
-        if (!all.some(candidate => candidate.values.some(({link, date}) => link && date.value))) {
+        if (!hasCompleteDate()) {
             all.push(...structuredCandidates());
         }
-        if (!all.length) return all;
-        const inMain = all.filter(candidate => candidate.container.closest(main));
-        const relevant = inMain.length ? inMain : all;
+        const established = all.filter(candidate => candidate.strength > 0);
+        const repeated = all.filter(candidate => candidate.strength === 0);
+        if (!established.length && !repeated.length && !emptyTables.size) {
+            const links = visibleList('a[href]').filter(anchor => !anchor.closest(
+                chrome + ', header, [role="banner"], table, ul, ol, [role="list"], ' + articleType
+            ));
+            // Repeated card wrappers can be useful even without a date field, but need confirmation.
+            const cards = [];
+            addCardGroups(cards, links, 'div, section, [role="group"]');
+            all.push(...cards.map(card => ({...card, strength: -1})));
+        }
+        const pool = established.length ? established : repeated.length ? repeated : all;
+        const inMain = pool.filter(candidate => candidate.container?.closest(main));
+        let relevant = inMain.length ? inMain : pool;
+        if (!established.length && repeated.length && relevant.length > 1) {
+            // An adjacent list pointing entirely elsewhere need not compete with the local dated list.
+            const localCount = candidate => candidate.values.filter(({link}) =>
+                new URL(link.url).origin === location.origin
+            ).length;
+            const local = relevant.filter(candidate => localCount(candidate) === candidate.values.length);
+            if (local.length === 1 && relevant.every(candidate => candidate === local[0] || localCount(candidate) === 0)) {
+                relevant = local;
+            }
+        }
         const best = Math.max(...relevant.map(candidate => candidate.strength));
-        return relevant.filter(candidate => candidate.strength === best);
+        const seen = new Set();
+        return relevant.filter(candidate => {
+            if (candidate.strength !== best) return false;
+            const key = JSON.stringify(candidate.values.map(({row, link, date}) =>
+                link ? [link.url, date.value, marker(row)] : null
+            ));
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
     };
     const describe = ({id, container, values, kind, incomplete}) => {
         const records = values.filter(({link}) => link);
@@ -423,11 +481,18 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
             return date.value && ordered && /^(?:datePublished|publishedAt)$/i.test(ordered.getAttribute('data-sort-by'))
                 && /^(?:desc|descending)$/i.test(ordered.getAttribute('data-sort-order'));
         });
+        const nearbyHeading = container?.previousElementSibling;
+        const label = container?.getAttribute('aria-label') || (
+            nearbyHeading?.matches(heading) && visible(nearbyHeading) ? text(nearbyHeading) : ''
+        );
         return {
             id, kind, scope: container ? markup(container) : kind, scoped,
+            region: container?.closest(main) ? 'main' : '',
+            label: sample(label),
             publication_descending: Boolean(explicitlyDescending),
             articles: records.map(({row, link, date}) => ({
                 url: link.url, title: link.title, published: date.value, pinned: marker(row),
+                published_partial: isPartialDate(date.value),
             })),
         };
     };
@@ -447,20 +512,21 @@ LISTING_SNAPSHOT = """(itemSelector, dateSelector, scopeSelector, nextSelector) 
     }
 
     const candidates = rankedCandidates();
-    if (candidates.length > 1) {
-        const article_candidates = candidates.length <= 8 ? candidates.map((candidate, index) =>
-            describe({...candidate, id: index + 1})) : [];
-        return JSON.stringify({...empty, article_scope: 'ambiguous', article_candidates});
-    }
-    if (candidates.length === 1) {
+    if (candidates.length === 1 && candidates[0].strength >= 0) {
         const candidate = describe(candidates[0]);
         return JSON.stringify({
             ...empty, articles: candidate.articles, articles_scoped: candidate.scoped,
             article_scope: 'semantic', publication_descending: candidate.publication_descending,
         });
     }
-    if (emptyTables.size === 1) {
+    if (emptyTables.size === 1 && !candidates.some(candidate => candidate.strength >= 0)) {
         return JSON.stringify({...empty, article_scope: 'semantic', articles_scoped: true, listing_empty_confirmed: true});
+    }
+    if (candidates.length) {
+        const article_candidates = candidates.slice(0, 8).map((candidate, index) =>
+            describe({...candidate, id: index + 1}));
+        const article_scope = candidates[0].strength < 0 ? 'unscoped' : 'ambiguous';
+        return JSON.stringify({...empty, article_scope, article_candidates});
     }
     return JSON.stringify(empty);
 }"""

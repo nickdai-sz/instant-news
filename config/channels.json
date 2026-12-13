@@ -433,6 +433,26 @@
       "id": "website-19ac393b62d989d4",
       "category": "未分类",
       "homepage": "https://finance.eastmoney.com/"
+    },
+    {
+      "name": "东方财富B",
+      "kind": "website",
+      "max_visits": 100,
+      "lookback_days": 10,
+      "url": "https://finance.eastmoney.com/pinglun.html",
+      "id": "website-5e52fcc7d0f471f4",
+      "category": "未分类",
+      "homepage": "https://finance.eastmoney.com/"
+    },
+    {
+      "name": "东方财富C",
+      "kind": "website",
+      "max_visits": 100,
+      "lookback_days": 3,
+      "url": "https://finance.eastmoney.com/yaowen.html",
+      "id": "website-37211d42cfa5c6e1",
+      "category": "未分类",
+      "homepage": "https://finance.eastmoney.com/"
     }
   ]
 }

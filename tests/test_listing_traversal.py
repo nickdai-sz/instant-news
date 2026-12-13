@@ -3,7 +3,7 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from trendradar.core.publication_window import PublicationWindow
@@ -360,9 +360,91 @@ assert "trendradar.crawler.agent_browser" not in sys.modules
         self.assertEqual([item.url for item in items], [row["url"]])
         self.assertEqual(error, "无法确认发布列表已读完")
 
+    def test_generic_listing_asks_about_weak_candidates_after_retry_and_checks_short_date(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        feed.article_date_format = "%m月%d日 %H:%M"
+        row = {**article("notice", "12月12日 23:50", "短日期公告"), "published_partial": True}
+        other = article("related", "2026-12-12", "关联公告")
+        first = {
+            **listing(1, [], has_next=False), "article_scope": "unscoped",
+            "article_candidates": [
+                {"id": 1, "articles": [other], "scoped": True, "publication_descending": False},
+            ],
+        }
+        final = {
+            **first,
+            "article_candidates": [
+                *first["article_candidates"],
+                {"id": 2, "articles": [row], "scoped": True, "publication_descending": False},
+            ],
+        }
+        decider = Mock(return_value=2)
+        fetcher.browser._collector.listing_decider = decider
+        details = Mock()
+        details._page.return_value = (
+            row["url"],
+            '<meta name="PubDate" content="2026-12-12 23:50:00">'
+            '<article><h1>短日期公告</h1><p>这是公告正文。</p></article>',
+        )
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=first),
+            patch.object(fetcher.browser, "_listing_snapshot", side_effect=[first, final]) as snapshot,
+            patch.object(fetcher.browser, "_new_detail_browser", return_value=details),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertEqual(snapshot.call_count, 2)
+        decider.assert_called_once_with(final)
+        details._page.assert_called_once_with(row["url"])
+        details._read_page.assert_not_called()
+        self.assertEqual([(item.url, item.published_at) for item in items], [
+            (row["url"], "2026-12-12T23:50:00+08:00"),
+        ])
+        self.assertEqual(error, "无法确认发布列表已读完")
+
+    def test_generic_listing_backfills_short_dates_only_from_unambiguous_matching_details(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        titles = (("matched", "核实的公告"), ("mismatch", "时分不同的公告"), ("ambiguous", "日期有歧义的公告"))
+        rows = [
+            {**article(number, "12月12日 23:50", title), "published_partial": True}
+            for number, title in titles
+        ]
+        page = semantic_listing(1, rows, last=True)
+        dates_by_row = [
+            ["2026年12月12日 23:50"],
+            ["2026年12月12日 23:49"],
+            ["2026年12月12日 23:50", "2025年12月12日 23:50"],
+        ]
+        details = Mock()
+        details._page.side_effect = [
+            (row["url"], f'<div><div>{row["title"]}</div><div>{dates[0]}</div></div>')
+            for row, dates in zip(rows, dates_by_row)
+        ]
+        details._read_page.side_effect = [
+            {"url": row["url"], "dates": dates} for row, dates in zip(rows, dates_by_row)
+        ]
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=page),
+            patch.object(fetcher.browser, "_new_detail_browser", return_value=details),
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertEqual(details._page.call_args_list, [call(row["url"]) for row in rows])
+        self.assertEqual(details._read_page.call_args_list, [
+            call("www.csrc.gov.cn", ANY, detect_challenge=True) for _ in rows
+        ])
+        self.assertEqual([(item.url, item.title, item.published_at) for item in items], [
+            (rows[0]["url"], rows[0]["title"], "2026-12-12T23:50:00+08:00"),
+        ])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
+        self.assertEqual(error, "2 条记录的公开发布时间无法核实")
+
     def test_generic_empty_listing_requires_positive_page_evidence(self):
         fetcher, feed = self.fetcher(automatic_listing=True)
-        empty = {**listing(1, [], has_next=False), "article_scope": "unscoped"}
+        empty = {**listing(1, [], has_next=False), "article_scope": "unscoped", "article_candidates": []}
+        decider = Mock()
+        fetcher.browser._collector.listing_decider = decider
         with (
             patch.object(fetcher.browser, "_listing_page", return_value=empty),
             patch.object(fetcher.browser, "_listing_snapshot", return_value=empty),
@@ -378,6 +460,7 @@ assert "trendradar.crawler.agent_browser" not in sys.modules
         self.assertEqual(items, [])
         self.assertIsNone(error)
         self.assertTrue(fetcher.browser.listing_exhausted)
+        decider.assert_not_called()
 
     def test_disclosure_documents_use_listing_dates_without_opening_files(self):
         url = "https://www.stcn.com/ipo/xinpi.html"

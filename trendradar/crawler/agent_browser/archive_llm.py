@@ -24,7 +24,8 @@ JSON 格式为 {"articles": [], "uncertain": [], "other": []}。
 _LISTING_GROUP_PROMPT = _COMMON_PROMPT + """
 从候选区域中选择当前入口的主发布列表。依据可见标题、页面位置、重复行结构及链接和日期的对应关系，
 排除导航、推荐、侧栏和页脚。保留选中列表中的每条记录，禁止按条目的标题、正文或题材筛选。
-只返回 {"listing": 候选区域ID}。无法确认是哪个区域时返回 {"listing": null}。
+日期可能缺少年份或整项缺失。只要区域结构和页面上下文足以确认主发布列表，依然可以选择它。
+只返回 {"listing": 候选区域ID}。候选只有一个时也要核对。证据不足时返回 {"listing": null}。
 """
 
 _PAGINATION_PROMPT = _COMMON_PROMPT + """
@@ -126,6 +127,9 @@ def choose_listing(client, page: dict) -> int | None:
         {
             "id": group["id"],
             "scope": group["scope"][:240],
+            "kind": group.get("kind", ""),
+            "region": group.get("region", ""),
+            "label": group.get("label", "")[:160],
             "rows": len(group["articles"]),
             "sample": [
                 {"title": row["title"][:120], "published": row["published"][:60]}

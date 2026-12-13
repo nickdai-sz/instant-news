@@ -37,7 +37,7 @@ def read_listing_snapshot(read_page, host, selectors):
     return page
 
 
-def page_records(page, origin, feed, *, preserve_route_fragment=False):
+def page_records(page, origin, feed, *, preserve_route_fragment=False, partial_dates=None):
     rows = {}
     article_path = re.compile(feed.article_path) if feed.article_path else None
     document_hosts = {_normalize_host(host) for host in feed.listing_document_hosts}
@@ -45,7 +45,10 @@ def page_records(page, origin, feed, *, preserve_route_fragment=False):
     scoped = bool(page.get("articles_scoped"))
     for record in page.get("articles", ()):
         url = record["url"]
-        published = record.get("published", "")
+        raw_date = record.get("published", "")
+        partial = article_scope == "semantic" and record.get("published_partial")
+        # A custom strptime format can silently supply a default year for a partial date.
+        published = "" if partial else raw_date
         if document_hosts:
             target = _public_address(url)
             if not target or target.hostname not in document_hosts or not target.path.lower().endswith(".pdf"):
@@ -67,7 +70,10 @@ def page_records(page, origin, feed, *, preserve_route_fragment=False):
         title = record["title"].strip()
         if not title:
             continue
-        rows.setdefault(url, (title, published, bool(record.get("pinned"))))
+        if url not in rows:
+            rows[url] = (title, published, bool(record.get("pinned")))
+            if partial and partial_dates is not None:
+                partial_dates[url] = raw_date
     explicit_path_or_scope = feed.article_path or feed.listing_scope_selector
     if not scoped and article_scope not in {"semantic", "ambiguous"} and not feed.listing_item_selector \
             and not document_hosts and (article_scope is None or explicit_path_or_scope):

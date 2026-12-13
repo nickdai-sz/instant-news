@@ -12,6 +12,7 @@ from trendradar.core.visit_budget import VisitLimitReached
 from ..article import ParsedArticle
 from .adapter_loader import load_website_adapter
 from .browser_policy import BrowserError, RestrictedPage, _on_site
+from .detail_publication import verify_detail_publication
 from .listing_records import is_listing_document
 from .listing_source import AdaptedListingSource, AdapterError, GenericListingSource
 from .listing_window import ListingCoverage, publication_position
@@ -88,7 +89,7 @@ class WebsiteCollector:
                 break
         return list(urls), pages_read
 
-    def _detail_article(self, detail_browser, origin, url, feed, source_zone):
+    def _detail_article(self, detail_browser, origin, url, feed, source_zone, *, listing_title="", partial_date=""):
         final, html = detail_browser._page(url)
         if not _on_site(final, origin):
             raise RestrictedPage("文章详情跳转至其他站点")
@@ -96,6 +97,14 @@ class WebsiteCollector:
             html, final, source_zone, feed.article_date_format, feed.summary_from_body,
             require_summary=False, explicit_publication_only=True,
         )
+        if article is None and partial_date:
+            published_at = verify_detail_publication(detail_browser, final, listing_title, partial_date, source_zone)
+            if published_at:
+                article, _ = parse_article_with_reason(
+                    html, final, source_zone, feed.article_date_format, feed.summary_from_body,
+                    require_summary=False, explicit_publication_only=True,
+                    verified_title=listing_title, verified_published_at=published_at,
+                )
         return article
 
     def _fetch_window(self, feed, window, source):
@@ -179,7 +188,10 @@ class WebsiteCollector:
                             details_read += 1
                             try:
                                 if source.detail_reader is None:
-                                    detail = self._detail_article(detail_browser, origin, url, feed, source_zone)
+                                    detail = self._detail_article(
+                                        detail_browser, origin, url, feed, source_zone,
+                                        listing_title=title, partial_date=observation.partial_dates.get(url, ""),
+                                    )
                                 else:
                                     detail = source.read_detail(detail_browser, origin, url)
                                     if detail and detail.published_at:
