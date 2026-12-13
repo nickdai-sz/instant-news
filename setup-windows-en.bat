@@ -170,7 +170,7 @@ echo     python
 echo     -m
 echo     mcp_server.server
 echo:
-echo Configuration guide: README-Cherry-Studio.md
+echo Configuration guide: README.md#cherry-studio-setup
 echo:
 echo:
 pause

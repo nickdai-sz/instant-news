@@ -175,7 +175,7 @@ echo     python
 echo     -m
 echo     mcp_server.server
 echo.
-echo 📖 详细教程: README-Cherry-Studio.md
+echo 📖 详细教程: README.md 的「Cherry Studio 部署」
 echo.
 echo.
 pause
