@@ -11,9 +11,11 @@
 """
 
 import time
+from functools import partial
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, urlunparse
 
+from trendradar.core.collection_progress import report_task
 from trendradar.core.publication_window import PublicationWindow
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, VisitLimitReached, validate_max_visits
 from trendradar.crawler.search.base import (
@@ -304,132 +306,172 @@ class WebSearchFetcher:
         budgets = {}
 
         for topic in self.topics:
-            budget = VisitBudget(topic.max_visits if topic.max_visits is not None else self.default_max_visits)
-            budgets[topic.id] = budget
-            lookback_days = topic.lookback_days if topic.lookback_days is not None else self.default_lookback_days
-            window = PublicationWindow.recent(lookback_days, now) if lookback_days is not None else None
-            publication_query = {"published_from": window.search_date} if window else {}
-            provider_name = (topic.provider or self.global_provider or "deepseek").strip().lower()
-            id_to_name[topic.id] = topic.name
-            id_to_query[topic.id] = " / ".join(topic.queries)
-            id_to_provider[topic.id] = provider_name
+            report_task("search", topic.id, topic.name, "pending")
 
+        for topic in self.topics:
+            progress = partial(report_task, "search", topic.id, topic.name)
+            progress("running", phase="search", queries=0, visits=0)
             try:
-                provider = self._get_provider(provider_name)
-            except Exception as e:
-                print(f"[联网搜索] 主题「{topic.name}」初始化搜索引擎 '{provider_name}' 失败：{e}")
-                failed_ids.append(topic.id)
-                continue
+                budget = VisitBudget(topic.max_visits if topic.max_visits is not None else self.default_max_visits)
+                budgets[topic.id] = budget
+                lookback_days = topic.lookback_days if topic.lookback_days is not None else self.default_lookback_days
+                window = PublicationWindow.recent(lookback_days, now) if lookback_days is not None else None
+                publication_query = {"published_from": window.search_date} if window else {}
+                provider_name = (topic.provider or self.global_provider or "deepseek").strip().lower()
+                id_to_name[topic.id] = topic.name
+                id_to_query[topic.id] = " / ".join(topic.queries)
+                id_to_provider[topic.id] = provider_name
 
-            valid, err_msg = provider.validate_config()
-            if not valid:
-                print(f"[联网搜索] 主题「{topic.name}」无法搜索：{err_msg}")
-                failed_ids.append(topic.id)
-                continue
-
-            effective_freshness = (
-                topic.freshness_days if topic.freshness_days is not None else self.global_freshness_days
-            )
-            effective_max_items = (
-                topic.max_items if topic.max_items is not None else self.global_max_items
-            )
-            merged_exclude_words = _merge_unique(self.global_exclude_words, topic.exclude_words)
-            merged_exclude_sites = _merge_unique(self.global_exclude_sites, topic.exclude_sites)
-
-            # 展开该主题需要执行的子查询（smart 模式下对长自然语言进行提炼）
-            sub_queries: List[Tuple[str, Optional[str]]] = []
-            for raw_query in topic.queries:
-                if self._rewriter is not None and self._rewriter.should_rewrite(
-                    raw_query, max_query_length=provider.max_query_length
-                ):
-                    rewritten_list, ori_q = self._rewriter.rewrite(
-                        raw_query,
-                        date_str=crawl_date,
-                        max_query_length=provider.max_query_length,
-                    )
-                    for rq in rewritten_list:
-                        sub_queries.append((rq, ori_q))
-                else:
-                    sub_queries.append((raw_query, None))
-
-            if not sub_queries:
-                all_items[topic.id] = []
-                continue
-
-            dedup_map: Dict[str, SearchItem] = {}
-            success_queries = 0
-            last_error = ""
-
-            for sub_query, ori_question in sub_queries:
                 try:
-                    budget.check()
-                    if request_count > 0 and self.request_interval > 0:
-                        time.sleep(self.request_interval / 1000.0)
-                    request_count += 1
-                    with budget.activate():
-                        raw_items = provider.search(
-                            query=sub_query,
-                            count=self.fetch_count,
-                            topic_id=topic.id,
-                            topic_name=topic.name,
-                            ori_question=ori_question,
-                            freshness_days=0 if window else effective_freshness,
-                            need_content=self.need_content,
-                            exclude_sites=None if window else merged_exclude_sites,
-                            reference_date=now,
-                            **publication_query,
-                        )
-                    success_queries += 1
-                except VisitLimitReached as error:
-                    last_error = str(error)
-                    break
-                except SearchProviderError as e:
-                    last_error = str(e)
-                    print(f"[联网搜索] 主题「{topic.name}」搜索「{sub_query}」失败：{e}")
-                    continue
+                    provider = self._get_provider(provider_name)
                 except Exception as e:
-                    last_error = str(e)
-                    print(f"[联网搜索] 主题「{topic.name}」搜索「{sub_query}」出现异常：{e}")
+                    print(f"[联网搜索] 主题「{topic.name}」初始化搜索引擎 '{provider_name}' 失败：{e}")
+                    failed_ids.append(topic.id)
+                    progress("failed", error="搜索引擎初始化失败")
                     continue
 
-                for item in raw_items:
-                    if window and not window.includes(item.published_at):
-                        continue
-                    if item.url:
-                        item.url = normalize_url(item.url)
-                    item.topic_id = topic.id
-                    item.topic_name = topic.name
-                    item.provider = item.provider or provider_name
-                    item.crawl_time = crawl_time
-                    item.first_time = item.first_time or crawl_time
-                    item.last_time = item.last_time or crawl_time
-                    self._merge_item(dedup_map, item)
+                valid, err_msg = provider.validate_config()
+                if not valid:
+                    print(f"[联网搜索] 主题「{topic.name}」无法搜索：{err_msg}")
+                    failed_ids.append(topic.id)
+                    progress("failed", error="搜索引擎配置校验失败")
+                    continue
 
-            # 该主题所有子查询均失败时记录到 failed_ids，不影响其他主题继续执行
-            if success_queries == 0 or budget.stopped:
-                failed_ids.append(topic.id)
-            if success_queries == 0:
-                print(f"[联网搜索] 主题「{topic.name}」全部搜索均失败（原因：{last_error}）")
-                continue
-
-            candidates = list(dedup_map.values())
-            if window:
-                filtered_items = sorted(candidates, key=lambda item: window.accepted_at(item.published_at), reverse=True)
-                if effective_max_items > 0:
-                    filtered_items = filtered_items[:effective_max_items]
-            else:
-                filtered_items = self._filter_topic_items(
-                    candidates,
-                    exclude_words=merged_exclude_words,
-                    exclude_sites=merged_exclude_sites,
-                    freshness_days=effective_freshness,
-                    max_items=effective_max_items,
+                effective_freshness = (
+                    topic.freshness_days if topic.freshness_days is not None else self.global_freshness_days
                 )
-            all_items[topic.id] = filtered_items
-            print(
-                f"[联网搜索] 主题「{topic.name}」（{provider_name}）："
-                f"保留 {len(filtered_items)} 条"
-            )
+                effective_max_items = (
+                    topic.max_items if topic.max_items is not None else self.global_max_items
+                )
+                merged_exclude_words = _merge_unique(self.global_exclude_words, topic.exclude_words)
+                merged_exclude_sites = _merge_unique(self.global_exclude_sites, topic.exclude_sites)
+
+                # 展开该主题需要执行的子查询（smart 模式下对长自然语言进行提炼）
+                sub_queries: List[Tuple[str, Optional[str]]] = []
+                for raw_query in topic.queries:
+                    if self._rewriter is not None and self._rewriter.should_rewrite(
+                        raw_query, max_query_length=provider.max_query_length
+                    ):
+                        rewritten_list, ori_q = self._rewriter.rewrite(
+                            raw_query,
+                            date_str=crawl_date,
+                            max_query_length=provider.max_query_length,
+                        )
+                        for rq in rewritten_list:
+                            sub_queries.append((rq, ori_q))
+                    else:
+                        sub_queries.append((raw_query, None))
+
+                if not sub_queries:
+                    all_items[topic.id] = []
+                    progress("finished", queries=0, total_queries=0, items=0, visits=budget.count)
+                    continue
+
+                total_queries = len(sub_queries)
+                progress("running", phase="search", queries=0, total_queries=total_queries, visits=budget.count)
+                dedup_map: Dict[str, SearchItem] = {}
+                success_queries = 0
+                attempted_queries = 0
+                last_error = ""
+
+                for sub_query, ori_question in sub_queries:
+                    try:
+                        budget.check()
+                        if request_count > 0 and self.request_interval > 0:
+                            time.sleep(self.request_interval / 1000.0)
+                        request_count += 1
+                        attempted_queries += 1
+                        with budget.activate():
+                            raw_items = provider.search(
+                                query=sub_query,
+                                count=self.fetch_count,
+                                topic_id=topic.id,
+                                topic_name=topic.name,
+                                ori_question=ori_question,
+                                freshness_days=0 if window else effective_freshness,
+                                need_content=self.need_content,
+                                exclude_sites=None if window else merged_exclude_sites,
+                                reference_date=now,
+                                **publication_query,
+                            )
+                        success_queries += 1
+                    except VisitLimitReached as error:
+                        last_error = str(error)
+                        break
+                    except SearchProviderError as e:
+                        last_error = str(e)
+                        print(f"[联网搜索] 主题「{topic.name}」搜索「{sub_query}」失败：{e}")
+                        continue
+                    except Exception as e:
+                        last_error = str(e)
+                        print(f"[联网搜索] 主题「{topic.name}」搜索「{sub_query}」出现异常：{e}")
+                        continue
+                    finally:
+                        progress(
+                            "running", phase="search", queries=attempted_queries,
+                            total_queries=total_queries, visits=budget.count,
+                        )
+
+                    for item in raw_items:
+                        if window and not window.includes(item.published_at):
+                            continue
+                        if item.url:
+                            item.url = normalize_url(item.url)
+                        item.topic_id = topic.id
+                        item.topic_name = topic.name
+                        item.provider = item.provider or provider_name
+                        item.crawl_time = crawl_time
+                        item.first_time = item.first_time or crawl_time
+                        item.last_time = item.last_time or crawl_time
+                        self._merge_item(dedup_map, item)
+
+                # 该主题所有子查询均失败时记录到 failed_ids，不影响其他主题继续执行
+                if success_queries == 0 or budget.stopped:
+                    failed_ids.append(topic.id)
+                if success_queries == 0:
+                    print(f"[联网搜索] 主题「{topic.name}」全部搜索均失败（原因：{last_error}）")
+                    progress(
+                        "failed", queries=attempted_queries, total_queries=total_queries,
+                        items=0, visits=budget.count,
+                        error=budget.limit_message if budget.stopped else "全部搜索查询失败",
+                    )
+                    continue
+
+                progress(
+                    "running", phase="filtering", queries=attempted_queries,
+                    total_queries=total_queries, visits=budget.count,
+                )
+                candidates = list(dedup_map.values())
+                if window:
+                    filtered_items = sorted(candidates, key=lambda item: window.accepted_at(item.published_at), reverse=True)
+                    if effective_max_items > 0:
+                        filtered_items = filtered_items[:effective_max_items]
+                else:
+                    filtered_items = self._filter_topic_items(
+                        candidates,
+                        exclude_words=merged_exclude_words,
+                        exclude_sites=merged_exclude_sites,
+                        freshness_days=effective_freshness,
+                        max_items=effective_max_items,
+                    )
+                all_items[topic.id] = filtered_items
+                print(
+                    f"[联网搜索] 主题「{topic.name}」（{provider_name}）："
+                    f"保留 {len(filtered_items)} 条"
+                )
+                outcome = {}
+                if budget.stopped:
+                    outcome["error"] = budget.limit_message
+                elif success_queries != total_queries:
+                    outcome["error"] = "部分搜索查询失败"
+                progress(
+                    "partial" if outcome else "finished",
+                    queries=attempted_queries, total_queries=total_queries,
+                    items=len(filtered_items), visits=budget.count, **outcome,
+                )
+            except Exception:
+                progress("failed", error="处理搜索主题时出现异常")
+                raise
 
         total_items = sum(len(items) for items in all_items.values())
         visit_stats = {}

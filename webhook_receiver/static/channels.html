@@ -68,11 +68,19 @@
       <div class="page-title-group">
         <h1 class="page-title">渠道清单</h1>
         <p class="page-description">管理 RSS 订阅、Agent Browser 网站与联网搜索主题。</p>
+        <div id="collection-run-status" hidden>
+          <button type="button" class="collection-run-trigger" id="open-collection-progress"
+                  aria-haspopup="dialog" aria-controls="collection-progress-dialog">
+            <span>采集进度</span>
+            <span id="collection-run-summary" class="collection-run-summary" role="status"></span>
+          </button>
+        </div>
       </div>
       <div class="page-actions">
         <button type="button" class="ui-btn" id="collect-all">
-          <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7V5Z"/></svg>
-          <span>立即采集全部</span>
+          <svg class="ui-icon ui-icon-sm" id="collect-start-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7V5Z"/></svg>
+          <svg class="ui-icon ui-icon-sm" id="collect-stop-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
+          <span id="collect-action-label">立即采集全部</span>
         </button>
         <button type="button" class="ui-btn" data-variant="outline" id="edit-frequencies">
           <svg class="ui-icon ui-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -88,11 +96,6 @@
         </button>
       </div>
     </section>
-
-    <div class="ui-alert collection-run-status" id="collection-run-status" hidden>
-      <span id="collection-run-message" role="status" aria-live="polite"></span>
-      <a href="/" id="collection-run-results" hidden>查看推送记录</a>
-    </div>
 
     <section class="stats-grid" aria-label="渠道概览">
       <button type="button" class="stat-card" id="stat-card-all" data-active="true">
@@ -227,6 +230,36 @@
     </section>
   </main>
 
+  <dialog class="collection-progress-drawer" id="collection-progress-dialog" aria-labelledby="collection-progress-title">
+    <header class="collection-progress-header">
+      <div class="collection-progress-overview">
+        <h2 class="ui-dialog-title" id="collection-progress-title">采集进度</h2>
+        <p id="collection-run-message" role="status"></p>
+        <p id="collection-run-counts"></p>
+        <p id="collection-run-feedback" role="alert" hidden></p>
+      </div>
+      <button type="button" class="ui-btn" data-variant="ghost" data-size="icon" id="close-collection-progress"
+              aria-label="关闭采集进度" autofocus><span aria-hidden="true">×</span></button>
+    </header>
+    <div class="collection-progress-body">
+      <section id="collection-run-tasks" aria-label="任务进度" hidden>
+        <ol id="collection-run-task-list" class="collection-run-task-list" role="list" aria-label="已开始的任务"></ol>
+        <details class="collection-progress-group" id="collection-run-pending" hidden>
+          <summary id="collection-run-pending-summary">等待执行</summary>
+          <ol id="collection-run-pending-list" class="collection-run-task-list" role="list" aria-labelledby="collection-run-pending-summary"></ol>
+        </details>
+        <details class="collection-progress-group" id="collection-run-skipped" hidden>
+          <summary id="collection-run-skipped-summary">已跳过</summary>
+          <ol id="collection-run-skipped-list" class="collection-run-task-list" role="list" aria-labelledby="collection-run-skipped-summary"></ol>
+        </details>
+      </section>
+    </div>
+    <footer class="collection-progress-actions">
+      <a href="/" id="collection-run-results" hidden>查看推送记录</a>
+      <button type="button" class="ui-btn" data-variant="destructive" id="drawer-stop-collection" hidden>停止采集</button>
+    </footer>
+  </dialog>
+
   <dialog class="ui-dialog" id="channel-dialog" aria-labelledby="channel-dialog-title" aria-describedby="channel-dialog-desc">
     <form class="ui-dialog-form" id="channel-form">
       <div class="ui-dialog-header">
@@ -279,7 +312,7 @@
         <div class="ui-field" id="channel-frequency-field">
           <label class="ui-label" for="channel-frequency">采集频率</label>
           <div id="channel-frequency-control"></div>
-          <p class="ui-field-hint" id="channel-frequency-hint">留空继承默认频率，也可填写 30m、6h 或 2d。</p>
+          <p class="ui-field-hint" id="channel-frequency-hint">留空继承此接入方式的默认频率。可填写 30m、6h 或 2d。</p>
         </div>
         <div class="ui-field">
           <label class="ui-label" for="channel-lookback-days">文章时效（天）</label>
@@ -308,7 +341,7 @@
       <div class="ui-dialog-header">
         <div class="ui-dialog-title-group">
           <h2 class="ui-dialog-title" id="frequency-dialog-title">采集设置</h2>
-          <p class="ui-dialog-description">设置全局默认值，或选择渠道单独设置。</p>
+          <p class="ui-dialog-description">按接入方式设置默认频率，或为单个渠道单独设置。</p>
         </div>
       </div>
       <div class="ui-dialog-body">
@@ -317,7 +350,7 @@
           <div id="frequency-target-control"></div>
           <p class="ui-field-hint" id="frequency-search-status" role="status"></p>
         </div>
-        <div class="ui-field">
+        <div class="ui-field" id="frequency-field" hidden>
           <label class="ui-label" for="frequency-value">采集频率</label>
           <div id="frequency-value-control"></div>
           <p class="ui-field-hint" id="frequency-hint">任务到期后，在采集程序下一次触发时执行。</p>
@@ -327,7 +360,7 @@
           <input class="ui-input" id="frequency-custom" name="custom" placeholder="例如 30m、8h、3d"
                  autocomplete="off" pattern="[1-9][0-9]{0,5}[mhd]">
         </div>
-        <div class="ui-field">
+        <div class="ui-field" id="frequency-lookback-field" hidden>
           <label class="ui-label" for="frequency-lookback-days">文章时效（天）</label>
           <input class="ui-input" id="frequency-lookback-days" name="lookback_days" type="number" min="1" step="1"
                  aria-describedby="frequency-lookback-hint">

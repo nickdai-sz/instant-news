@@ -1,4 +1,5 @@
 import json
+import signal
 import sqlite3
 import tempfile
 import unittest
@@ -19,7 +20,7 @@ class ManualCollectionTests(unittest.TestCase):
         ):
             inbox_dir = Path(directory)
             collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
-            popen.return_value.wait.side_effect = [1, 0, 0]
+            popen.return_value.poll.side_effect = [1, 0, 0]
 
             self.assertEqual(collection.start(8765, "website", "power", "官网")["job"]["state"], "running")
             status = collection.start(8765, "rss", "feed", "订阅")
@@ -41,6 +42,177 @@ class ManualCollectionTests(unittest.TestCase):
             status = collection.status()
             self.assertEqual((status["job"]["target_id"], status["job"]["state"]), ("topic", "finished"))
             self.assertEqual(status["queued"], [])
+            self.assertEqual([(job["target_id"], job["state"]) for job in status["recent_jobs"]], [
+                ("power", "failed"), ("feed", "finished"),
+            ])
+            self.assertTrue(all(job["tasks"][0]["finished_at"] for job in status["recent_jobs"]))
+            self.assertEqual(list(inbox_dir.glob("manual-collection-*.jsonl")), [])
+
+    def test_live_progress_waits_for_complete_records_and_preserves_task_order(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            status = collection.start(8765, "all", "", "全部任务", tasks=[
+                {"kind": "rss", "id": "power", "label": "订阅"},
+                {"kind": "website", "id": "power", "label": "官网"},
+            ])
+            initial_tasks = status["job"]["tasks"]
+            self.assertEqual([task["state"] for task in initial_tasks], ["pending", "pending"])
+
+            progress = Path(popen.call_args.kwargs["env"]["TRENDRADAR_COLLECTION_PROGRESS"])
+            event = {"kind": "website", "id": "power", "label": "官网", "state": "running"}
+            started_at = "2026-12-12T09:00:00+00:00"
+            started = json.dumps({**event, "updated_at": started_at, "phase": "opening"})
+            page_seen = json.dumps({
+                **event, "updated_at": "2026-12-12T09:00:02+00:00", "phase": "listing", "pages": 2,
+            })
+            with progress.open("a", encoding="utf-8") as stream:
+                stream.write(started + "\n{malformed}\n" + page_seen[:40])
+            live_tasks = collection.status()["job"]["tasks"]
+            self.assertEqual([task["kind"] for task in live_tasks], ["rss", "website"])
+            self.assertEqual(live_tasks[1]["started_at"], started_at)
+            self.assertEqual(live_tasks[1]["phase"], "opening")
+            self.assertEqual(initial_tasks[1]["state"], "pending")
+
+            with progress.open("a", encoding="utf-8") as stream:
+                stream.write(page_seen[40:] + "\n")
+            live_task = collection.status()["job"]["tasks"][1]
+            self.assertEqual((live_task["phase"], live_task["pages"]), ("listing", 2))
+
+            popen.return_value.poll.return_value = 1
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+            rss, website = collection.status()["job"]["tasks"]
+            self.assertEqual((rss["state"], website["state"]), ("skipped", "failed"))
+            self.assertIsNone(rss["started_at"])
+            self.assertEqual(website["started_at"], started_at)
+            self.assertIsNotNone(website["finished_at"])
+            self.assertEqual(website["pages"], 2)
+            self.assertFalse(progress.exists())
+
+    def test_first_poll_after_exit_preserves_fast_task_start_and_finish(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            collection.start(8765, "search", "power", "搜索")
+            progress = Path(popen.call_args.kwargs["env"]["TRENDRADAR_COLLECTION_PROGRESS"])
+            event = {"kind": "search", "id": "power", "label": "搜索"}
+            started_at = "2026-12-12T09:00:00.101+00:00"
+            finished_at = "2026-12-12T09:00:00.102+00:00"
+
+            def finish_process():
+                events = [
+                    {**event, "state": "running", "updated_at": started_at, "queries": 2, "total_queries": 3},
+                    {**event, "state": "partial", "updated_at": finished_at, "items": 7, "error": "查询失败"},
+                    {**event, "state": "running", "updated_at": started_at},
+                ]
+                progress.write_text("".join(json.dumps(record) + "\n" for record in events), encoding="utf-8")
+                return 0
+
+            popen.return_value.poll.side_effect = finish_process
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+            job = collection.status()["job"]
+            self.assertEqual(job["state"], "finished")
+            self.assertEqual(job["tasks"], [{
+                **event, "state": "partial", "updated_at": finished_at, "started_at": started_at,
+                "finished_at": finished_at, "queries": 2, "total_queries": 3, "items": 7, "error": "查询失败",
+            }])
+            self.assertFalse(progress.exists())
+
+    def test_stop_preserves_finished_tasks_and_counts_in_the_current_batch(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            status = collection.start(8765, "all", "", "全部任务", tasks=[
+                {"kind": "website", "id": "done", "label": "已执行"},
+                {"kind": "website", "id": "active", "label": "执行中"},
+                {"kind": "search", "id": "later", "label": "计划中"},
+            ])
+            job_id = status["job"]["id"]
+            process = popen.return_value
+            process.poll.side_effect = [None, 143]
+            progress = Path(popen.call_args.kwargs["env"]["TRENDRADAR_COLLECTION_PROGRESS"])
+            events = [
+                {"id": "done", "kind": "website", "state": "running"},
+                {"id": "done", "kind": "website", "state": "finished", "items": 3},
+                {"id": "active", "kind": "website", "state": "running", "pages": 2, "items": 1},
+            ]
+            progress.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+            self.assertIsNone(collection.stop("stale-job"))
+            process.terminate.assert_not_called()
+            self.assertEqual(collection.stop(job_id)["job"]["state"], "stopping")
+            self.assertEqual(collection.stop(job_id)["job"]["state"], "stopping")
+            self.assertIsNone(collection.start(8765, "website", "other", "其他官网"))
+            process.terminate.assert_called_once_with()
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+
+            job = collection.stop(job_id)["job"]
+            self.assertEqual(job["state"], "stopped")
+            done, active, later = job["tasks"]
+            self.assertEqual((done["state"], done["items"]), ("finished", 3))
+            self.assertEqual((active["state"], active["pages"], active["items"]), ("stopped", 2, 1))
+            self.assertTrue(active["started_at"] and active["finished_at"])
+            self.assertEqual(later["state"], "skipped")
+            self.assertIsNone(later["started_at"])
+            self.assertFalse(progress.exists())
+
+    def test_stopping_a_single_job_cancels_queued_jobs_and_forces_a_stuck_worker(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+            patch("webhook_receiver.manual.STOP_GRACE_SECONDS", 0),
+            patch.object(ManualCollection, "_kill_worker") as kill_worker,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            job_id = collection.start(8765, "website", "power", "官网")["job"]["id"]
+            collection.start(8765, "rss", "feed", "订阅")
+            collection.start(8765, "search", "topic", "搜索")
+            popen.return_value.poll.side_effect = [None, None, -signal.SIGTERM]
+            stopping = collection.stop(job_id)
+            self.assertEqual(stopping["queued"], [])
+            self.assertEqual(
+                [(job["target_id"], job["state"], job["tasks"][0]["state"], job["stopped_by"])
+                 for job in stopping["recent_jobs"]],
+                [("feed", "stopped", "skipped", job_id), ("topic", "stopped", "skipped", job_id)],
+            )
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+            kill_worker.assert_called_once_with(popen.return_value)
+            self.assertEqual(popen.call_count, 1)
+            self.assertEqual(collection.status()["job"]["state"], "stopped")
+
+    def test_stop_declines_if_the_worker_has_already_exited(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("webhook_receiver.manual.Thread") as worker,
+            patch("webhook_receiver.manual.subprocess.Popen") as popen,
+        ):
+            inbox_dir = Path(directory)
+            collection = ManualCollection(inbox_dir / "config.yaml", inbox_dir)
+            job_id = collection.start(8765, "website", "power", "官网")["job"]["id"]
+            popen.return_value.poll.return_value = 0
+            self.assertIsNone(collection.stop(job_id))
+            run = worker.call_args.kwargs
+            run["target"](*run["args"])
+            self.assertEqual(collection.status()["job"]["state"], "finished")
+            popen.return_value.terminate.assert_not_called()
 
 
 class InboxDedupTests(unittest.TestCase):

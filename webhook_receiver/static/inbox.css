@@ -376,6 +376,10 @@ html.dark .icon-moon { display: none; }
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
+#collect-all {
+  min-inline-size: 8.5rem;
+}
+
 .ui-btn:hover:not(:disabled) {
   background: var(--primary-hover);
 }
@@ -927,10 +931,246 @@ html.dark .ui-switch[aria-checked="false"] .ui-switch-thumb {
   vertical-align: middle;
 }
 
-.collection-run-status a {
-  margin-inline-start: auto;
+.collection-run-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 1.75rem;
+  max-inline-size: min(100%, 30rem);
+  margin-top: 0.2rem;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 0.75rem;
   white-space: nowrap;
-  text-decoration: underline;
+}
+
+.collection-run-trigger:hover {
+  background: var(--accent);
+}
+
+.collection-run-trigger::after {
+  flex: none;
+  inline-size: 0.35rem;
+  block-size: 0.35rem;
+  margin-inline: 0.1rem;
+  border-right: 1px solid var(--muted-foreground);
+  border-top: 1px solid var(--muted-foreground);
+  content: "";
+  transform: rotate(45deg);
+}
+
+.collection-run-summary {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-progress-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(100%, 30rem);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: var(--shadow-lg);
+}
+
+.collection-progress-drawer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.collection-progress-drawer::backdrop {
+  background: rgb(9 9 11 / 0.38);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .collection-progress-drawer[open] {
+    animation: collection-drawer-in 0.16s ease-out;
+  }
+}
+
+@keyframes collection-drawer-in {
+  from { opacity: 0; transform: translateX(1.25rem); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.collection-progress-header,
+.collection-progress-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+}
+
+.collection-progress-header {
+  border-bottom: 1px solid var(--border);
+}
+
+.collection-progress-overview {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.collection-progress-overview p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-progress-overview p:empty {
+  display: none;
+}
+
+#collection-run-feedback {
+  color: var(--destructive-text);
+}
+
+#close-collection-progress {
+  flex: none;
+  margin: -0.25rem -0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 1.35rem;
+}
+
+.collection-progress-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.875rem 1.25rem;
+}
+
+#collection-run-tasks {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.collection-progress-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.collection-progress-group summary {
+  padding: 0.575rem 0.7rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.collection-run-task-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  list-style: none;
+}
+
+.collection-run-task-list:empty {
+  display: none;
+}
+
+.collection-progress-group .collection-run-task-list {
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+
+.collection-progress-actions {
+  align-items: center;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+
+.collection-progress-actions:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.collection-progress-actions a {
+  color: var(--foreground);
+  text-underline-offset: 0.2em;
+}
+
+.collection-task {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.45rem 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.collection-task + .collection-task {
+  border-top: 1px solid var(--border);
+}
+
+.collection-task[data-state="running"] {
+  background: var(--method-search-bg);
+}
+
+.collection-task-header,
+.collection-task-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.75rem;
+}
+
+.collection-task-header {
+  justify-content: space-between;
+}
+
+.collection-task-detail,
+.collection-task-times,
+.collection-task-error {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.collection-task-times {
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-task-detail,
+.collection-task-error {
+  margin: 0;
+}
+
+.collection-task[data-state="failed"] .collection-task-error,
+.collection-task[data-state="failed"] .collection-task-badge {
+  color: var(--destructive-text);
+}
+
+.collection-task[data-state="failed"] .collection-task-badge {
+  background: var(--destructive-subtle);
+  border-color: var(--destructive-border);
+}
+
+.collection-task[data-state="running"] .collection-task-badge {
+  border-color: var(--method-search-border);
+  color: var(--method-search-text);
+}
+
+.collection-task[data-state="finished"] .collection-task-badge {
+  background: var(--status-active-bg);
+  border-color: var(--status-active-border);
+  color: var(--status-active-text);
+}
+
+.collection-task[data-state="partial"] .collection-task-badge {
+  background: var(--method-rss-bg);
+  border-color: var(--method-rss-border);
+  color: var(--method-rss-text);
 }
 
 .ui-table th.col-center,

@@ -44,8 +44,11 @@ schedule:
   preset: "morning_evening"             # Preset template name (see above)
 
 collection:
-  default_frequency: "daily"          # Shared by Agent Browser and web search, once per app.timezone day
-                                      # Also accepts 30m, 6h, 2d, or always (every trigger)
+  default_frequency: "daily"          # Fallback for website and search frequencies
+  default_frequencies:
+    rss: "1h"                         # Minimum interval between RSS collections
+    website: "daily"
+    search: "daily"                   # Also accepts 30m, 6h, 2d, or always (every trigger)
   default_max_visits: 100              # Default visit limit per run for new channels
 
 

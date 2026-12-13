@@ -1370,7 +1370,7 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 收件箱支持 `--port` 和 `--db`。更改端口时，请同时更新 `GENERIC_WEBHOOK_URL`。
 
-本地能源部署使用 macOS `launchd`，每天 23:45（macOS 本地时区设为上海）触发采集。每轮重新读取渠道配置，按各渠道的采集频率确定本次运行的任务，再按发布时间收录文章。
+本地能源部署使用 macOS `launchd`。每天 23:45（北京时间）执行完整采集，并另用 `python -m trendradar --collect-rss-scheduled` 每 15 分钟检查 RSS 是否到期。RSS 默认每隔 1 小时采集一次，网页和联网搜索仍在每日完整批次执行。程序每轮重新读取渠道配置，再按发布时间收录文章。
 
 ##### 能源资讯渠道
 
@@ -1381,6 +1381,10 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 渠道清单的 Select 和 Combobox 使用 shadcn/ui。修改组件后，在 `webhook_receiver/controls` 运行 `npm ci && npm run build` 更新静态资源。本地收件箱直接加载构建产物。
 
 右上角「立即采集全部」运行已启用的所有任务。点击渠道所在行「操作」栏的「立即采集」，只运行该渠道。单渠道采集期间还可点击其他渠道，后续任务会依次执行，按钮会显示「采集中」或「排队中」。手动采集复用正常的时效和收录规则，结果发到本机推送记录。运行日志位于收件箱数据库目录下的 `manual-collection.log`。
+
+点击渠道页顶部的「采集进度」，可在右侧查看本轮各任务的开始时间、当前阶段、采集数量和结束结果。等待和跳过的任务可以按需展开。全量采集时，进度也包含渠道清单其他页上的任务。
+
+采集期间，右上角按钮会切换为「停止采集」。点击会停止当前手动采集，并跳过等待执行的任务。进度面板会保留本轮的已完成项及停止状态。采集完成后统一推送，提前停止时，本轮尚未推送的结果可能未进入收件箱。
 
 Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序先在当前页读取标题、同站原文链接和公开发布时间，再按时间范围收录。列表日期缺失或无法验证时，按需打开详情页。未标明时区的时间戳默认使用全局 `app.timezone`，可通过 `article_timezone` 指定源站时区。可以用 `article_path` 限定文章路径，或用 `article_date_format` 指定日期格式。
 
@@ -1400,7 +1404,7 @@ JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete
 
 需要导出正文及可识别的作者、附件时，添加 `--include-content`，并配置 AI 模型。`--published-selector` 和 `--content-selector` 用于指定详情页上的发布时间和正文位置，提供任一参数也会启用正文导出。可用 `--article-date-format` 指定站点日期格式，用 `--article-timezone` 指定源站时区。
 
-在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集设置」，可同时调整频率和时效。设置范围可选全局默认或单个渠道。也可点击渠道所在行的频率或「最近 N 天」打开同一弹窗。默认频率保存在 `config/config.yaml` 的 `collection.default_frequency`，RSS 和网站的覆盖值保存在 `config/channels.json` 的 `frequency`，搜索主题的覆盖值保存在对应任务的 `@frequency:6h`。
+在 [渠道清单](http://127.0.0.1:8765/channels) 右上角点「采集设置」，可调整各类渠道的默认频率、全局文章时效和单渠道覆盖值。也可点击渠道所在行的频率或「最近 N 天」打开同一弹窗。类型默认频率保存在 `config/config.yaml` 的 `collection.default_frequencies`。RSS 和网站的覆盖值保存在 `config/channels.json` 的 `frequency`，搜索主题的覆盖值保存在对应任务的 `@frequency:6h`。
 
 `daily` 表示按 `app.timezone` 每个自然日成功执行一次。可用值还包括 `always`（每次触发执行）及 `30m`、`6h`、`2d` 这样的时间间隔。间隔从上一次成功批次的开始时间算起。任务在下次采集程序启动且时间线允许时执行。本地数据目录的 `collection/` 保存运行记录，使用临时运行环境时须保留此目录才能跨次限频。
 

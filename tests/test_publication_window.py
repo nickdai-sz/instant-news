@@ -1,5 +1,8 @@
+import json
+import tempfile
 import unittest
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -49,6 +52,19 @@ class PublicationWindowTests(unittest.TestCase):
             items, error = fetcher.fetch_feed(feed, now=NOW)
         self.assertIsNone(error)
         self.assertEqual([(item.title, item.content) for item in items], [("Recent", "正文")])
+
+    def test_interrupted_rss_task_does_not_report_success(self):
+        feed = RSSFeedConfig("rss", "RSS", "https://example.org/feed")
+        fetcher = RSSFetcher([feed])
+        with (
+            patch.object(fetcher, "_fetch_rss", side_effect=KeyboardInterrupt),
+            patch.object(fetcher.session, "close") as close,
+            patch("trendradar.crawler.rss.fetcher.report_task") as report,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            fetcher.fetch_all()
+        close.assert_called_once_with()
+        report.assert_called_once_with("rss", "rss", "RSS", "running", phase="rss")
 
     def test_browser_waits_for_the_article_links_when_navigation_is_already_present(self):
         base = "https://example.org"
@@ -107,6 +123,41 @@ class PublicationWindowTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in article_page.call_args_list], [first_url, second_url])
         self.assertEqual([item.url for item in items], [first_url, second_url])
         self.assertIsNone(error)
+
+    def test_manual_collection_reports_both_pages_and_terminal_counts(self):
+        base = "https://example.org"
+        feed = RSSFeedConfig("site", "官网", base + "/news", kind="website", lookback_days=1)
+        fetcher = RSSFetcher([feed])
+        next_url = feed.url + "?page=2"
+        first = {
+            "url": feed.url, "html": "", "articles_scoped": True,
+            "articles": [{"url": base + "/a", "title": "A", "published": NOW.isoformat()}],
+            "entries": [{
+                "id": 1, "kind": "element", "href": next_url, "selector": "", "label": "",
+                "enabled": True, "rel": "next", "current": "", "group": [], "markup": "link",
+            }],
+        }
+        second = {
+            "url": next_url, "html": "", "articles_scoped": True,
+            "articles": [{"url": base + "/b", "title": "B", "published": NOW.isoformat()}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "progress.jsonl"
+            with (
+                patch.dict("os.environ", {"TRENDRADAR_COLLECTION_PROGRESS": str(path)}),
+                patch("trendradar.crawler.rss.fetcher.get_configured_time", return_value=NOW),
+                patch.object(fetcher.browser, "_listing_page", return_value=first),
+                patch.object(fetcher.browser, "_listing_snapshot", return_value=second),
+                patch.object(fetcher.browser, "_navigate") as navigate,
+            ):
+                data = fetcher.fetch_all()
+            events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        navigate.assert_called_once_with(next_url)
+        self.assertEqual(events[0]["state"], "running")
+        self.assertEqual(events[0]["phase"], "opening")
+        self.assertEqual([event["pages"] for event in events if "pages" in event], [1, 2])
+        self.assertEqual((events[-1]["state"], events[-1]["items"]), ("finished", 2))
+        self.assertEqual([item.url for item in data.items[feed.id]], [base + "/a", base + "/b"])
 
     def test_unavailable_new_page_keeps_already_fetched_articles_and_reports_incomplete(self):
         base = "https://example.org"

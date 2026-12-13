@@ -10,8 +10,9 @@ with patch.dict(os.environ, {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}):
     from trendradar.__main__ import NewsAnalyzer
     from trendradar.context import AppContext
     from trendradar.core.collection_schedule import CollectionRun, collector_slot
+    from trendradar.core.loader import load_collection_frequencies
     from trendradar.crawler.search.query_parser import parse_search_queries_content
-    from trendradar.storage.base import RSSData, SearchData
+    from trendradar.storage.base import RSSData, RSSItem, SearchData
 
 
 class CollectionScheduleTests(unittest.TestCase):
@@ -56,7 +57,12 @@ class CollectionScheduleTests(unittest.TestCase):
     def test_search_frequency_and_save_failure_from_the_collector(self):
         queries = Path(self.data_dir) / "search.txt"
         queries.write_text("[Daily]\nconsent\n\n[Hourly]\nrenewables\n@frequency:1h\n", encoding="utf-8")
-        analyzer = self.make_analyzer({"WEB_SEARCH": {"ENABLED": True, "QUERIES_FILE": str(queries)}})
+        analyzer = self.make_analyzer({
+            "COLLECTION_FREQUENCIES": load_collection_frequencies({"collection": {
+                "default_frequency": "1h", "default_frequencies": {"search": "daily"},
+            }}),
+            "WEB_SEARCH": {"ENABLED": True, "QUERIES_FILE": str(queries)},
+        })
         analyzer.storage_manager.save_search_data.side_effect = [False, True, True]
         attempts = []
 
@@ -76,6 +82,43 @@ class CollectionScheduleTests(unittest.TestCase):
         hourly = ("Hourly", ["renewables"])
         both = [("Daily", ["consent"]), hourly]
         self.assertEqual(attempts, [both, both, [hourly]])
+
+    def test_scheduled_rss_collects_by_type_and_respects_channel_overrides(self):
+        feeds = [
+            {"id": "website", "name": "Website", "kind": "website", "url": "https://example.org/news"},
+            {"id": "rss", "name": "Hourly RSS", "kind": "rss", "url": "https://example.org/rss"},
+            {"id": "daily-rss", "name": "Daily RSS", "kind": "rss", "frequency": "daily", "url": "https://example.org/feed"},
+        ]
+        analyzer = self.make_analyzer({
+            "COLLECTION_FREQUENCIES": load_collection_frequencies({"collection": {"default_frequency": "daily"}}),
+            "RSS": {"ENABLED": True, "FEEDS": feeds},
+            "GENERIC_WEBHOOK_URL": "http://127.0.0.1:8765/webhook",
+        })
+        analyzer.ctx.create_scheduler = Mock(return_value=Mock(resolve=Mock(return_value=Mock(collect=True))))
+        attempts = []
+
+        def fetch(**kwargs):
+            ordered = [feed.id for feed in kwargs["feeds"]]
+            attempts.append(ordered)
+            return Mock(fetch_all=Mock(return_value=RSSData(
+                self.now.date().isoformat(), self.now.strftime("%H:%M"),
+                {feed_id: [RSSItem(feed_id, feed_id, url=f"https://example.org/{feed_id}")] for feed_id in ordered},
+            )))
+
+        with (
+            patch("trendradar.crawler.rss.RSSFetcher", side_effect=fetch),
+            patch("trendradar.__main__.send_article_webhooks", return_value=True) as push,
+        ):
+            self.assertEqual(analyzer.run_scheduled_rss(), 0)
+            self.now += timedelta(minutes=45)
+            self.assertEqual(analyzer.run_scheduled_rss(), 0)
+            self.now += timedelta(minutes=15)
+            self.assertEqual(analyzer.run_scheduled_rss(), 0)
+        self.assertEqual(attempts, [["rss", "daily-rss"], ["rss"]])
+        self.assertEqual(
+            [[item["method"] for item in call.args[1]] for call in push.call_args_list],
+            [["rss", "rss"], ["rss"]],
+        )
 
     def test_overlapping_runs_and_search_file_scope(self):
         frequencies = {"daily": "daily", "free": "always"}

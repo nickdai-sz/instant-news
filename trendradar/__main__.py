@@ -9,6 +9,7 @@ TrendRadar 主程序
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import sys
 import webbrowser
@@ -34,6 +35,13 @@ from trendradar.core.scheduler import ResolvedSchedule
 from trendradar.commands import check_all_versions, run_doctor, run_test_notification, handle_status_commands
 from trendradar.commands.version import _fetch_remote_version, _parse_version
 
+
+class ManualCollectionStopped(BaseException):
+    """Exit the dashboard worker while running its resource cleanup."""
+
+
+def _request_manual_stop(signum, frame) -> None:
+    raise ManualCollectionStopped
 
 
 # === 主分析器 ===
@@ -1062,7 +1070,7 @@ class NewsAnalyzer:
         return results, id_to_name, failed_ids
 
     def _crawl_rss_data(
-        self, *, manual: bool = False, target_id: Optional[str] = None,
+        self, *, manual: bool = False, target_id: Optional[str] = None, rss_only: bool = False,
     ) -> Tuple[Optional[List[Dict]], Optional[List[Dict]], Optional[List[Dict]], set]:
         """
         执行 RSS 数据抓取
@@ -1115,6 +1123,8 @@ class NewsAnalyzer:
                 )
                 if target_id and feed.id != target_id:
                     continue
+                if rss_only and feed.uses_browser:
+                    continue
                 if feed.id and feed.url and (feed.enabled or target_id):
                     feeds.append(feed)
 
@@ -1127,9 +1137,13 @@ class NewsAnalyzer:
             now = self.ctx.get_time()
             if not manual:
                 default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+                defaults = self.ctx.config.get("COLLECTION_FREQUENCIES", {})
                 frequencies = {
                     feed.id: validate_frequency(
-                        feed.frequency if feed.frequency is not None else default_frequency, f"渠道 {feed.id} 的 frequency",
+                        feed.frequency if feed.frequency is not None else defaults.get(
+                            "website" if feed.uses_browser else "rss", default_frequency,
+                        ),
+                        f"渠道 {feed.id} 的 frequency",
                     )
                     for feed in feeds
                 }
@@ -1138,7 +1152,7 @@ class NewsAnalyzer:
             if skipped := self._rss_source_total - len(feeds):
                 print(f"[采集] 本轮按频率跳过 {skipped} 个渠道")
             if not feeds:
-                if self.report_mode == "incremental":
+                if rss_only or self.report_mode == "incremental":
                     return None, None, None, set()
                 cached = RSSData(date=now.date().isoformat(), crawl_time=now.strftime("%H:%M"), items={})
                 return self._process_rss_data_by_mode(cached, cached_times=collection.cached_times)
@@ -1186,7 +1200,7 @@ class NewsAnalyzer:
                             record["author"], record["summary"], record["content"],
                             published_at=record["published_at"],
                         )
-                if manual:
+                if manual or rss_only:
                     self._collection_failed |= bool(self._rss_source_failed)
                     return None, None, None, set()
                 # 处理 RSS 数据（按模式过滤）并返回用于合并推送
@@ -1505,7 +1519,9 @@ class NewsAnalyzer:
             self._search_topic_total = len(topics)
             self._search_topic_failed = 0
             if not manual:
-                default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
+                default_frequency = self.ctx.config.get("COLLECTION_FREQUENCIES", {}).get(
+                    "search", self.ctx.config.get("COLLECTION_FREQUENCY", "always"),
+                )
                 frequencies = {topic.id: topic.frequency or default_frequency for topic in topics}
                 collection = CollectionRun(
                     self.storage_manager.data_dir, "search", self.ctx.get_time(), frequencies,
@@ -2016,9 +2032,29 @@ class NewsAnalyzer:
         except ValueError:
             print("[文章推送] 跳过缺少有效标题、链接或来源的文章")
 
+    def _send_collected_articles(self) -> bool:
+        config = self.ctx.config
+        urls = limit_accounts(
+            parse_multi_account_config(config.get("GENERIC_WEBHOOK_URL", "")),
+            config.get("MAX_ACCOUNTS_PER_CHANNEL", 3), "通用Webhook",
+        )
+        return send_article_webhooks(urls, self._webhook_articles, self.proxy_url)
+
+    def run_scheduled_rss(self) -> int:
+        """Collect due RSS feeds and deliver articles without starting the daily report."""
+        self._webhook_articles = []
+        self._collection_failed = False
+        try:
+            if not self.ctx.create_scheduler().resolve().collect:
+                return 0
+            self._crawl_rss_data(rss_only=True)
+            success = not self._webhook_articles or self._send_collected_articles()
+            return int(self._collection_failed or not success)
+        finally:
+            self.ctx.cleanup()
+
     def run_manual(self, kind: Optional[str] = None, target_id: Optional[str] = None) -> int:
         """Collect the selected tasks immediately and send their results to the configured inbox."""
-        config = self.ctx.config
         self._webhook_articles = []
         self._collection_failed = False
         try:
@@ -2029,11 +2065,7 @@ class NewsAnalyzer:
             if not self._rss_source_total and not self._search_topic_total:
                 print("[手动采集] 没有找到可执行的任务")
                 return 1
-            urls = limit_accounts(
-                parse_multi_account_config(config.get("GENERIC_WEBHOOK_URL", "")),
-                config.get("MAX_ACCOUNTS_PER_CHANNEL", 3), "通用Webhook",
-            )
-            success = send_article_webhooks(urls, self._webhook_articles, self.proxy_url)
+            success = self._send_collected_articles()
             return int(self._collection_failed or not success)
         finally:
             self.ctx.cleanup()
@@ -2244,6 +2276,7 @@ def main():
     collect.add_argument("--collect-now", action="store_true", help="立即采集所有已启用的网站与搜索主题")
     collect.add_argument("--collect-channel", metavar="ID", help="立即采集指定 RSS 或网站渠道")
     collect.add_argument("--collect-topic", metavar="ID", help="立即执行指定联网搜索主题")
+    collect.add_argument("--collect-rss-scheduled", action="store_true", help="检查并采集已到期的 RSS 订阅")
     collect.add_argument("--collect-website", metavar="HTTPS_URL", help="逐页采集指定网站的发布列表并输出 JSON")
     parser.add_argument("--days", type=int, metavar="N", help="网站采集的自然日数，包含今天")
     parser.add_argument("--max-visits", type=int, metavar="N", help="本次网站导出的访问上限")
@@ -2282,6 +2315,8 @@ def main():
 
     debug_mode = False
     try:
+        if manual and os.environ.get("TRENDRADAR_COLLECTION_PROGRESS"):
+            signal.signal(signal.SIGTERM, _request_manual_stop)
         if args.doctor:
             ok = run_doctor()
             if not ok:
@@ -2300,13 +2335,15 @@ def main():
                 raise SystemExit(1)
             return
 
-        if manual:
-            kind = "website" if args.collect_channel else "search" if args.collect_topic else None
+        if manual or args.collect_rss_scheduled:
             with collector_slot(config["STORAGE"]["LOCAL"]["DATA_DIR"]) as available:
                 if not available:
-                    print("[手动采集] 已有采集任务在运行")
+                    print("[采集] 已有采集任务在运行")
                     raise SystemExit(75)
                 analyzer = NewsAnalyzer(config=config)
+                if args.collect_rss_scheduled:
+                    raise SystemExit(analyzer.run_scheduled_rss())
+                kind = "website" if args.collect_channel else "search" if args.collect_topic else None
                 raise SystemExit(analyzer.run_manual(kind, args.collect_channel or args.collect_topic))
 
         version_url = config.get("VERSION_CHECK_URL", "")
@@ -2333,19 +2370,22 @@ def main():
                 }
             debug_mode = analyzer.ctx.config.get("DEBUG", False)
             analyzer.run()
+    except ManualCollectionStopped:
+        print("[手动采集] 已停止")
+        raise SystemExit(128 + signal.SIGTERM) from None
     except FileNotFoundError as e:
         print(f"❌ 配置文件错误: {e}")
         print("\n请确保以下文件存在:")
         print("  • config/config.yaml")
         print("  • config/frequency_words.txt")
         print("\n参考项目文档进行正确配置")
-        if manual:
+        if manual or args.collect_rss_scheduled:
             raise SystemExit(1)
     except Exception as e:
         print(f"❌ 程序运行错误: {e}")
         if debug_mode:
             raise
-        if manual:
+        if manual or args.collect_rss_scheduled:
             raise SystemExit(1)
 
 

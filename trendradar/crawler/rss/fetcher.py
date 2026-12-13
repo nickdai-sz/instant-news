@@ -7,6 +7,7 @@ RSS 抓取器
 
 import time
 import random
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import List, Dict, Optional, Tuple
@@ -16,6 +17,7 @@ import requests
 
 from .parser import RSSParser
 from .browser import AgentBrowser, BrowserError
+from trendradar.core.collection_progress import report_task
 from trendradar.core.publication_window import PublicationWindow
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, CountedSession, VisitBudget, validate_max_visits
 from trendradar.storage.base import RSSItem, RSSData
@@ -151,6 +153,9 @@ class RSSFetcher:
         mode = "Agent Browser" if feed.uses_browser else "RSS"
         kind = "website" if feed.uses_browser else "rss"
         budget = VisitBudget(feed.max_visits if feed.max_visits is not None else self.default_max_visits)
+        items = []
+        completed = False
+        progress_error = None
         try:
             now = now or get_configured_time(self.timezone)
             window = PublicationWindow.recent(feed.lookback_days, now) if feed.lookback_days is not None else None
@@ -175,14 +180,32 @@ class RSSFetcher:
             ]
             print(f"[{mode}] {feed.name}: 获取 {len(items)} 条")
             listing_error = self.browser.listing_error if feed.uses_browser else None
-            return items, listing_error or (budget.limit_message if budget.stopped else None)
+            progress_error = listing_error or (budget.limit_message if budget.stopped else None)
+            completed = True
+            return items, progress_error
         except (requests.RequestException, BrowserError, ValueError) as error:
             print(f"[{mode}] {feed.name}: {error}")
+            if isinstance(error, requests.RequestException):
+                if error.response is not None:
+                    progress_error = f"RSS 访问失败（HTTP {error.response.status_code}）"
+                else:
+                    progress_error = "RSS 请求超时" if isinstance(error, requests.Timeout) else "RSS 请求失败"
+            else:
+                progress_error = str(error) or "采集失败"
             return [], str(error)
+        except Exception:
+            progress_error = "采集任务遇到意外错误"
+            raise
         finally:
             self.visit_stats[(kind, feed.id)] = budget.summary()
             status = f"，{budget.limit_message}" if budget.stopped else ""
             print(f"[访问] {feed.name}: {budget.count}/{budget.limit}{status}")
+            if completed or progress_error:
+                state = "partial" if progress_error and items else "failed" if progress_error else "finished"
+                fields = {"items": len(items), "visits": budget.count}
+                if progress_error:
+                    fields["error"] = re.sub(r"https?://[^\s]+", "[网址]", progress_error)[:240]
+                report_task(kind, feed.id, feed.name, state, **fields)
 
     def _fetch_rss(self, feed):
         parser = self.parser
@@ -225,6 +248,8 @@ class RSSFetcher:
         try:
             prev_host = None
             for feed in self.feeds:
+                kind = "website" if feed.uses_browser else "rss"
+                report_task(kind, feed.id, feed.name, "running", phase="opening" if feed.uses_browser else "rss")
                 curr_host = (urlsplit(feed.url).hostname or "").lower()
                 if not feed.uses_browser and curr_host and curr_host == prev_host and self.request_interval > 0:
                     interval = self.request_interval / 1000

@@ -44,8 +44,11 @@ schedule:
   preset: "morning_evening"             # 预设模板名称（见上方说明）
 
 collection:
-  default_frequency: "daily"          # 渠道默认频率。按 app.timezone 每天一次
-                                      # 也可使用 30m、6h、2d 或 always（每次触发都执行）
+  default_frequency: "daily"          # 网页与搜索没有类型设置时，按 app.timezone 每天一次
+  default_frequencies:
+    rss: "1h"                         # RSS 默认最短采集间隔
+    website: "daily"
+    search: "daily"                   # 还可使用 30m、6h、2d 或 always（每次触发执行）
   default_lookback_days: 1             # 渠道默认文章时效，1 天等于往前 24 小时
   default_max_visits: 100              # 新建渠道预填的单次访问上限，已有渠道可单独覆盖
 

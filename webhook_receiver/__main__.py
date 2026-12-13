@@ -25,6 +25,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 CHANNELS_API = "/api/v1/channels"
 COLLECTION_API = "/api/v1/collection"
 MANUAL_COLLECTION_API = COLLECTION_API + "/run"
+STOP_COLLECTION_API = MANUAL_COLLECTION_API + "/stop"
 SEARCH_TOPICS_API = COLLECTION_API + "/search-topics/"
 SITE_CHANNEL_KINDS = {"rss", "website"}
 STATIC_DIR = Path(__file__).with_name("static")
@@ -86,7 +87,10 @@ class Inbox:
         methods = channel_methods(self.channels)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            content, accepted, duplicates = filter_delivery(db, title, content, url)
+            # Different website publications can share the publisher's generic title.
+            content, accepted, duplicates = filter_delivery(
+                db, title, content, url, url_identity=article is not None and method == "website",
+            )
             if not accepted:
                 return None, accepted, duplicates
             badges = [{"line": None, "method": method}] if url and method else article_badges(content, methods, method)
@@ -231,6 +235,9 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == MANUAL_COLLECTION_API:
             self._start_collection()
             return
+        if path == STOP_COLLECTION_API:
+            self._stop_collection()
+            return
         if path != "/webhook":
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
             return
@@ -287,28 +294,63 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._json(HTTPStatus.BAD_REQUEST, {"error": "请选择全部任务或一个采集渠道"})
             return
         try:
+            from trendradar.channels import public_channels
+            from .collection import read_settings
+
             label = "全部任务"
-            if kind in ("rss", "website"):
-                from trendradar.channels import public_channels
-
-                items = public_channels(self.server.channels, kinds={kind})["items"]
-            elif kind == "search":
-                from .collection import read_settings
-
-                items = read_settings(self.server.config)["search_topics"] or []
-            if kind != "all":
+            tasks = []
+            if kind == "all":
+                settings = read_settings(self.server.config)
+                if settings["site_channels_enabled"]:
+                    tasks.extend(
+                        {"id": item["id"], "kind": item["kind"], "label": item["name"]}
+                        for item in public_channels(self.server.channels, kinds=SITE_CHANNEL_KINDS)["items"]
+                        if item["enabled"]
+                    )
+                if settings["search_enabled"]:
+                    tasks.extend(
+                        {"id": item["id"], "kind": "search", "label": item["name"]}
+                        for item in settings["search_topics"] or []
+                    )
+            else:
+                if kind == "search":
+                    items = read_settings(self.server.config)["search_topics"] or []
+                else:
+                    items = public_channels(self.server.channels, kinds={kind})["items"]
                 item = next((item for item in items if item["id"] == target_id), None)
                 if item is None:
                     self._json(HTTPStatus.NOT_FOUND, {"error": "采集任务不存在，请刷新清单"})
                     return
                 label = item["name"]
-            status = self.server.manual_collection.start(self.server.server_port, kind, target_id, label)
+                tasks.append({"id": target_id, "kind": kind, "label": label})
+            status = self.server.manual_collection.start(self.server.server_port, kind, target_id, label, tasks=tasks)
         except (ImportError, OSError, ValueError) as error:
             self.log_error("手动采集无法启动：%s", type(error).__name__)
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法启动采集，请检查本地配置和运行环境"})
             return
         if status is None:
             self._json(HTTPStatus.CONFLICT, {"error": "该采集任务已在执行或与当前任务重叠"})
+            return
+        self._json(HTTPStatus.ACCEPTED, status)
+
+    def _stop_collection(self) -> None:
+        if not self._allow_local_edit():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        job_id = payload.get("id")
+        if not isinstance(job_id, str) or not job_id:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "请指定要停止的采集批次"})
+            return
+        try:
+            status = self.server.manual_collection.stop(job_id)
+        except OSError:
+            self.log_error("无法向手动采集进程发送停止信号")
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "无法停止采集，请稍后重试"})
+            return
+        if status is None:
+            self._json(HTTPStatus.CONFLICT, {"error": "该批次已经结束或已切换，请查看当前采集状态"})
             return
         self._json(HTTPStatus.ACCEPTED, status)
 

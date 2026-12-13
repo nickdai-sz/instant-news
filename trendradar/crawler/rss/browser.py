@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from trendradar.core.collection_progress import report_task
 from trendradar.core.visit_budget import VisitLimitReached, check_visit, count_visit
 
 from .archive_view import LISTING_SNAPSHOT
@@ -418,6 +419,7 @@ class AgentBrowser:
 
                 urls.update(dict.fromkeys(found))
                 pages_read += 1
+                report_task("website", feed.id, feed.name, "running", phase="listing", pages=pages_read)
                 if window is None and len(urls) >= (feed.max_items or 10):
                     break
                 action, ambiguous = _standard_next_page(page)
@@ -524,6 +526,10 @@ class AgentBrowser:
                         raise BrowserError(reason)
 
                     self.listing_pages += 1
+                    report_task(
+                        "website", feed.id, feed.name, "running", phase="listing",
+                        pages=self.listing_pages, detail_pages=details_read, items=len(articles),
+                    )
                     # A publisher may declare the order either in channel configuration or in the listing markup.
                     if not scoped:
                         coverage = ListingCoverage(window, source_zone, False)
@@ -542,6 +548,10 @@ class AgentBrowser:
                         if position == "uncertain" or (position == "inside" and feed.summary_from_body):
                             if detail_browser is None:
                                 detail_browser = self._new_detail_browser(origin)
+                            report_task(
+                                "website", feed.id, feed.name, "running", phase="detail",
+                                detail_pages=details_read, items=len(articles),
+                            )
                             details_read += 1
                             try:
                                 detail = self._detail_article(detail_browser, origin, url, feed, source_zone)
@@ -563,6 +573,10 @@ class AgentBrowser:
                                 articles.setdefault(url, ParsedRSSItem(title, url, date, guid=url))
 
                     print(f"[Agent Browser] {feed.name}: 已读第 {self.listing_pages} 页，时间范围内 {len(articles)} 条，回查详情 {details_read} 条")
+                    report_task(
+                        "website", feed.id, feed.name, "running", phase="listing",
+                        detail_pages=details_read, items=len(articles),
+                    )
                     if scoped and coverage.covers_start(page_dates):
                         self.listing_stop_reason = "window_covered"
                         break
@@ -638,6 +652,10 @@ class AgentBrowser:
         visited = 0
         selected = fresh_urls if window else fresh_urls[:feed.max_items or 10]
         for url in selected:
+            report_task(
+                "website", feed.id, feed.name, "running", phase="detail",
+                detail_pages=visited, items=len(articles),
+            )
             try:
                 final, html = self._page(url)
             except VisitLimitReached:
@@ -682,6 +700,7 @@ class AgentBrowser:
             summary = ", ".join(f"{reason}×{count}" for reason, count in drop_reasons.most_common(3))
             parts.append(f"解析丢弃 {dropped} 条（{summary}）")
         print(f"[Agent Browser] {feed.name}: " + "，".join(parts))
+        report_task("website", feed.id, feed.name, "running", phase="filtering", detail_pages=visited)
 
         if not parsed_count:
             details = []

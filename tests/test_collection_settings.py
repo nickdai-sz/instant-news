@@ -25,6 +25,33 @@ class CollectionSettingsTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), before.replace('"daily"', '"6h"'))
         self.assertEqual(read_settings(self.config)["default_frequency"], "6h")
 
+    def test_default_frequencies_for_each_kind(self):
+        self.assertEqual(read_settings(self.config)["default_frequencies"], {
+            "rss": "1h", "website": "daily", "search": "daily",
+        })
+        change_settings(self.config, {"kind": "search", "frequency": "6h"})
+        change_settings(self.config, {"kind": "rss", "frequency": "30m"})
+        saved = read_settings(self.config)
+        self.assertEqual(saved["default_frequency"], "daily")
+        self.assertEqual(saved["default_frequencies"], {"rss": "30m", "website": "daily", "search": "6h"})
+        self.assertEqual(saved["default_lookback_days"], 1)
+        self.assertIn('default_frequency: "daily"  # 保留注释', self.config.read_text())
+
+    def test_kind_frequency_update_preserves_comments_and_other_settings(self):
+        original = (
+            "\ufeff# 主配置\r\ncollection:\r\n  default_frequencies:\r\n"
+            '    rss: "1h"  # RSS 默认\r\n    website: "daily"  # 网站默认\r\n'
+            "  default_lookback_days: 3\r\nweb_search: {}\r\n"
+        )
+        self.config.write_bytes(original.encode())
+        change_settings(self.config, {"kind": "rss", "frequency": "2h"})
+        updated = original.replace('"1h"', '"2h"').encode()
+        self.assertEqual(self.config.read_bytes(), updated)
+        for invalid in ({"kind": "hotlist", "frequency": "daily"}, {"kind": "rss", "frequency": "hourly"}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                change_settings(self.config, invalid)
+            self.assertEqual(self.config.read_bytes(), updated)
+
     def test_default_frequency_and_lookback_save_together(self):
         self.queries.write_text("[Policy]\nquery\n", encoding="utf-8")
         before = self.config.read_bytes()

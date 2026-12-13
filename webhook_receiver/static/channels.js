@@ -18,9 +18,27 @@ const pageErrorText = document.querySelector('#page-error-text');
 const addChannel = document.querySelector('#add-channel');
 const editFrequencies = document.querySelector('#edit-frequencies');
 const collectAll = document.querySelector('#collect-all');
+const collectStartIcon = document.querySelector('#collect-start-icon');
+const collectStopIcon = document.querySelector('#collect-stop-icon');
+const collectActionLabel = document.querySelector('#collect-action-label');
 const collectionRunStatus = document.querySelector('#collection-run-status');
+const collectionRunSummary = document.querySelector('#collection-run-summary');
+const collectionProgressDialog = document.querySelector('#collection-progress-dialog');
+const openCollectionProgress = document.querySelector('#open-collection-progress');
+const closeCollectionProgress = document.querySelector('#close-collection-progress');
+const drawerStopCollection = document.querySelector('#drawer-stop-collection');
 const collectionRunMessage = document.querySelector('#collection-run-message');
+const collectionRunCounts = document.querySelector('#collection-run-counts');
+const collectionRunFeedback = document.querySelector('#collection-run-feedback');
 const collectionRunResults = document.querySelector('#collection-run-results');
+const collectionRunTasks = document.querySelector('#collection-run-tasks');
+const collectionRunTaskList = document.querySelector('#collection-run-task-list');
+const collectionRunPending = document.querySelector('#collection-run-pending');
+const collectionRunPendingSummary = document.querySelector('#collection-run-pending-summary');
+const collectionRunPendingList = document.querySelector('#collection-run-pending-list');
+const collectionRunSkipped = document.querySelector('#collection-run-skipped');
+const collectionRunSkippedSummary = document.querySelector('#collection-run-skipped-summary');
+const collectionRunSkippedList = document.querySelector('#collection-run-skipped-list');
 
 const statTotal = document.querySelector('#stat-total');
 const statTotalSub = document.querySelector('#stat-total-sub');
@@ -69,8 +87,10 @@ const formErrorText = document.querySelector('#channel-form-error-text');
 
 const frequencyDialog = document.querySelector('#frequency-dialog');
 const frequencyForm = document.querySelector('#frequency-form');
+const frequencyField = document.querySelector('#frequency-field');
 const frequencyCustomField = document.querySelector('#frequency-custom-field');
 const frequencyCustom = document.querySelector('#frequency-custom');
+const frequencyLookbackField = document.querySelector('#frequency-lookback-field');
 const frequencyLookbackDays = document.querySelector('#frequency-lookback-days');
 const frequencyLookbackHint = document.querySelector('#frequency-lookback-hint');
 const frequencySearchStatus = document.querySelector('#frequency-search-status');
@@ -103,6 +123,32 @@ const channelKinds = {
   search: '联网搜索',
 };
 
+const taskStates = {
+  pending: '等待执行',
+  running: '采集中',
+  finished: '已完成',
+  partial: '部分完成',
+  failed: '失败',
+  skipped: '已跳过',
+  stopped: '已停止',
+};
+const taskPhases = {
+  opening: '正在打开网页',
+  listing: '正在读取文章列表',
+  detail: '正在核对文章详情',
+  rss: '正在读取 RSS',
+  search: '正在执行搜索',
+  filtering: '正在按发布时间筛选',
+  saving: '正在保存结果',
+};
+const taskTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+const taskDateTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
 let allItems = [];
 let channelPage = 1;
 let searchCatalogReady = false;
@@ -112,6 +158,7 @@ let searchTerm = '';
 let pendingDelete = null;
 let busy = false;
 let collectionSettings = null;
+let defaultFrequencies = {};
 let frequencyTasks = new Map();
 let selectedFrequencyTarget = '';
 let defaultMaxVisits = 100;
@@ -120,10 +167,12 @@ let visitStats = {};
 let visitTarget = null;
 let manualJob = null;
 let manualQueue = [];
+let manualStopPending = false;
 const manualSubmitting = new Set();
 let manualSubmission = Promise.resolve();
 let manualPoll = 0;
 let manualPollVersion = 0;
+const manualTaskSnapshots = new WeakMap();
 const renderChannelPagination = mountPagination(document.querySelector('#channel-pager'), page => {
   if (busy) return;
   channelPage = page;
@@ -140,7 +189,7 @@ const frequencyPresets = [
   {value: '2d', label: '每 2 天'},
 ];
 const frequencyChoices = [...frequencyPresets, {value: 'custom', label: '自定义间隔'}];
-const frequencyTargetPlaceholder = '搜索渠道或联网搜索主题';
+const frequencyTargetPlaceholder = '搜索默认设置、渠道或搜索主题';
 
 const kindSelect = mountSelect(document.querySelector('#kind-select'), {
   id: 'kind-select-trigger',
@@ -173,7 +222,7 @@ const frequencyTarget = mountCombobox(document.querySelector('#frequency-target-
   value: '',
   disabled: true,
   placeholder: frequencyTargetPlaceholder,
-  emptyMessage: '没有匹配的渠道或搜索主题。',
+  emptyMessage: '没有匹配的设置范围。',
   onValueChange: selectFrequencyTarget,
 });
 const frequencyValue = mountSelect(document.querySelector('#frequency-value-control'), {
@@ -299,48 +348,195 @@ function setBusy(value) {
   cancelVisitLimit.disabled = value;
   saveVisitLimit.disabled = value;
   frequencyTarget.disabled = value || !frequencyTasks.size;
-  frequencyValue.disabled = value || !frequencyTasks.size;
-  frequencyCustom.disabled = value || frequencyValue.value !== 'custom';
-  frequencyLookbackDays.disabled = value || !frequencyTasks.has(selectedFrequencyTarget);
+  frequencyValue.disabled = value || frequencyField.hidden;
+  updateFrequencyInput();
+  frequencyLookbackDays.disabled = value || frequencyLookbackField.hidden;
   for (const control of table.querySelectorAll('button')) {
     control.disabled = value;
   }
   syncManualControls();
 }
 
+function manualRunActive(job) {
+  return job?.state === 'running' || job?.state === 'stopping';
+}
+
+function manualRunStopping() {
+  return manualStopPending || manualJob?.state === 'stopping';
+}
+
 function manualTargetState(target) {
-  if (manualJob?.state === 'running' && `${manualJob.kind}:${manualJob.target_id}` === target) return '采集中';
+  if (manualRunActive(manualJob) && `${manualJob.kind}:${manualJob.target_id}` === target) {
+    return manualRunStopping() ? '正在停止' : '采集中';
+  }
   if (manualQueue.some(job => `${job.kind}:${job.target_id}` === target)) return '排队中';
   if (manualSubmitting.has(target)) return '提交中';
   return '';
 }
 
 function syncManualControls() {
+  const active = manualRunActive(manualJob);
+  const stopping = manualRunStopping();
   const collectingAll = manualTargetState('all:');
-  collectAll.disabled = busy || manualSubmitting.size > 0 || manualJob?.state === 'running';
+  const showStop = active || stopping;
+  collectAll.disabled = stopping || manualSubmitting.size > 0 || (!active && busy);
+  collectAll.dataset.variant = showStop ? 'destructive' : 'default';
+  collectStartIcon.toggleAttribute('hidden', showStop);
+  collectStopIcon.toggleAttribute('hidden', !showStop);
+  collectActionLabel.textContent = stopping ? '正在停止' : showStop ? '停止采集' : '立即采集全部';
+  drawerStopCollection.hidden = !showStop;
+  drawerStopCollection.disabled = collectAll.disabled;
+  drawerStopCollection.textContent = stopping ? '正在停止' : '停止采集';
   for (const button of table.querySelectorAll('[data-collect]')) {
     const state = manualTargetState(button.dataset.collect);
-    button.disabled = busy || Boolean(collectingAll || state);
+    button.disabled = busy || stopping || Boolean(collectingAll || state);
     button.textContent = state || '立即采集';
     button.setAttribute('aria-label', `${button.textContent} ${button.dataset.channelName}`);
   }
 }
 
-function showManualStatus({job, queued = []}) {
+function addTaskTime(container, label, timestamp) {
+  if (!timestamp) return;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return;
+  const time = document.createElement('time');
+  time.dateTime = date.toISOString();
+  time.title = taskDateTimeFormat.format(date);
+  const displayTime = date.toDateString() === new Date().toDateString() ? taskTimeFormat.format(date) : time.title;
+  time.textContent = `${label} ${displayTime}`;
+  container.append(time);
+}
+
+function createManualTaskRow(task) {
+  const row = document.createElement('li');
+  row.className = 'collection-task';
+  row.dataset.state = task.state;
+  const header = document.createElement('div');
+  header.className = 'collection-task-header';
+  const name = document.createElement('strong');
+  name.textContent = task.label || task.id;
+  const badge = document.createElement('span');
+  badge.className = 'ui-badge collection-task-badge';
+  badge.textContent = taskStates[task.state] || '状态未知';
+  header.append(name, badge);
+  row.append(header);
+
+  const details = [];
+  if (task.state === 'running' && taskPhases[task.phase]) details.push(taskPhases[task.phase]);
+  if (Number.isInteger(task.pages)) details.push(`列表 ${task.pages} 页`);
+  if (Number.isInteger(task.detail_pages)) details.push(`详情 ${task.detail_pages} 篇`);
+  if (Number.isInteger(task.visits)) details.push(`访问 ${task.visits} 次`);
+  if (Number.isInteger(task.queries)) {
+    const queryCount = Number.isInteger(task.total_queries) ? `${task.queries}/${task.total_queries}` : task.queries;
+    details.push(`搜索 ${queryCount} 个关键词`);
+  }
+  if (Number.isInteger(task.items)) details.push(`结果 ${task.items} 条`);
+  if (details.length) {
+    const progress = document.createElement('p');
+    progress.className = 'collection-task-detail';
+    progress.textContent = details.join(' · ');
+    row.append(progress);
+  }
+
+  const dates = document.createElement('div');
+  dates.className = 'collection-task-times';
+  addTaskTime(dates, '开始', task.started_at);
+  if (task.state === 'running' && task.updated_at !== task.started_at) {
+    addTaskTime(dates, '更新', task.updated_at);
+  }
+  if (task.state !== 'skipped' || task.started_at) addTaskTime(dates, '结束', task.finished_at);
+  if (dates.childElementCount) row.append(dates);
+
+  if (task.error && task.error !== '用户已停止采集，任务尚未启动') {
+    const error = document.createElement('p');
+    error.className = 'collection-task-error';
+    error.textContent = task.error;
+    row.append(error);
+  }
+  return row;
+}
+
+function renderManualTasks(list, tasks) {
+  const previous = manualTaskSnapshots.get(list) || [];
+  const snapshots = tasks.map(task => JSON.stringify(task));
+  for (const [index, task] of tasks.entries()) {
+    if (snapshots[index] === previous[index]) continue;
+    const row = createManualTaskRow(task);
+    const oldRow = list.children[index];
+    if (oldRow) oldRow.replaceWith(row);
+    else list.append(row);
+  }
+  while (list.childElementCount > tasks.length) list.lastElementChild.remove();
+  manualTaskSnapshots.set(list, snapshots);
+}
+
+function setCollectionText(element, message) {
+  if (element.textContent !== message) element.textContent = message;
+}
+
+function showManualStatus({job, queued = [], recent_jobs = []}) {
+  if (job?.id !== manualJob?.id && !manualRunActive(manualJob)) {
+    collectionRunPending.open = false;
+    collectionRunSkipped.open = false;
+  }
   manualJob = job;
   manualQueue = queued;
   syncManualControls();
   collectionRunStatus.hidden = !job;
-  if (!job) return;
+  if (!job) {
+    if (collectionProgressDialog.open) collectionProgressDialog.close();
+    return;
+  }
+  const earlierJobs = recent_jobs.filter(run => !run.stopped_by || run.stopped_by !== job?.id);
+  const stoppedQueue = recent_jobs.filter(run => run.stopped_by && run.stopped_by === job?.id);
+  const tasks = [...earlierJobs, job, ...stoppedQueue, ...queued].flatMap(run => run?.tasks || []);
+  const pending = tasks.filter(task => task.state === 'pending');
+  const skipped = tasks.filter(task => task.state === 'skipped');
+  const current = tasks.filter(task => task.state === 'running' || task.state === 'stopped');
+  const completed = tasks.filter(task => ['finished', 'partial', 'failed'].includes(task.state));
+  const executed = [...current, ...completed];
+  const active = current.find(task => task.state === 'running');
+  const counts = {};
+  for (const task of tasks) counts[task.state] = (counts[task.state] || 0) + 1;
+  const outcomes = [
+    ['finished', '完成'], ['partial', '部分完成'], ['failed', '失败'], ['stopped', '停止'], ['skipped', '跳过'],
+  ].filter(([state]) => counts[state]).map(([state, label]) => `${label} ${counts[state]} 项`);
+  collectionRunTasks.hidden = !tasks.length;
+  collectionRunTaskList.hidden = !executed.length;
+  collectionRunPending.hidden = !pending.length;
+  collectionRunSkipped.hidden = !skipped.length;
+  setCollectionText(collectionRunPendingSummary, `等待执行 ${pending.length} 项`);
+  setCollectionText(collectionRunSkippedSummary, `已跳过 ${skipped.length} 项`);
+  renderManualTasks(collectionRunTaskList, executed);
+  renderManualTasks(collectionRunPendingList, pending);
+  renderManualTasks(collectionRunSkippedList, skipped);
+
   const labels = {
-    running: '正在采集和推送',
-    finished: '采集完成',
-    busy: '已有采集任务在运行，请稍后重试',
-    failed: '部分或全部采集失败，请检查本地采集日志',
+    running: '采集中',
+    stopping: '正在停止',
+    stopped: '已停止',
+    finished: '已完成',
+    busy: '已有采集运行',
+    failed: '采集有失败',
   };
-  const queueMessage = queued.length ? ` · ${queued.length} 个任务排队中` : '';
-  collectionRunMessage.textContent = `${job.label} · ${labels[job.state]}${queueMessage}`;
-  collectionRunResults.hidden = job.state !== 'finished' && job.state !== 'failed';
+  const message = [labels[job.state]];
+  const summary = [labels[job.state]];
+  if (job.state === 'running') {
+    if (tasks.length) summary.push(`${completed.length}/${tasks.length} 项已处理`);
+    if (active) {
+      message.push(active.label || active.id);
+      if (taskPhases[active.phase]) message.push(taskPhases[active.phase]);
+    }
+  } else if (!manualRunActive(job)) {
+    summary.push(...outcomes);
+  }
+  const drawerCounts = [...outcomes];
+  if (pending.length) drawerCounts.push(`等待 ${pending.length} 项`);
+  setCollectionText(collectionRunSummary, summary.join(' · '));
+  setCollectionText(collectionRunMessage, message.join(' · '));
+  setCollectionText(collectionRunCounts, drawerCounts.join(' · '));
+  collectionRunCounts.hidden = !drawerCounts.length;
+  collectionRunResults.hidden = !['finished', 'failed', 'stopped'].includes(job.state);
 }
 
 async function pollManualJob() {
@@ -348,9 +544,9 @@ async function pollManualJob() {
   const version = ++manualPollVersion;
   try {
     const status = await requestJson(runApi);
-    if (version !== manualPollVersion || manualSubmitting.size) return;
-    const finished = manualJob?.state === 'running'
-      && (manualJob.id !== status.job?.id || status.job?.state !== 'running');
+    if (version !== manualPollVersion || manualSubmitting.size || manualStopPending) return;
+    const finished = manualRunActive(manualJob)
+      && (manualJob.id !== status.job?.id || !manualRunActive(status.job));
     showManualStatus(status);
     if (finished) {
       const settings = await requestJson(collectionApi).catch(() => null);
@@ -361,14 +557,19 @@ async function pollManualJob() {
     }
   } catch {
     if (version !== manualPollVersion) return;
-    if (manualJob?.state === 'running') collectionRunMessage.textContent = '暂时无法读取采集状态，正在重试';
+    if (manualRunActive(manualJob)) {
+      setCollectionText(collectionRunMessage, '暂时无法读取采集状态，正在重试');
+    }
   }
-  if (manualJob?.state === 'running') manualPoll = setTimeout(pollManualJob, 1500);
+  if (version === manualPollVersion && manualRunActive(manualJob)) {
+    manualPoll = setTimeout(pollManualJob, 1500);
+  }
 }
 
 function startManualCollection(kind, id = '') {
   const target = `${kind}:${id}`;
-  if (busy || manualTargetState('all:') || manualTargetState(target) || (kind === 'all' && collectAll.disabled)) return;
+  if (busy || manualRunStopping() || manualTargetState('all:') || manualTargetState(target)
+    || (kind === 'all' && (manualRunActive(manualJob) || collectAll.disabled))) return;
   manualSubmitting.add(target);
   manualPollVersion++;
   clearTimeout(manualPoll);
@@ -384,6 +585,30 @@ function startManualCollection(kind, id = '') {
       if (!manualSubmitting.size) pollManualJob();
     }
   });
+}
+
+async function stopManualCollection() {
+  if (manualJob?.state !== 'running' || manualRunStopping() || manualSubmitting.size) return;
+  const id = manualJob.id;
+  manualStopPending = true;
+  manualPollVersion++;
+  clearTimeout(manualPoll);
+  syncManualControls();
+  collectionRunFeedback.hidden = true;
+  try {
+    showManualStatus(await requestJson(`${runApi}/stop`, 'POST', {id}));
+  } catch (error) {
+    if (collectionProgressDialog.open) {
+      collectionRunFeedback.textContent = error.message;
+      collectionRunFeedback.hidden = false;
+    } else {
+      showToast(error.message, 'destructive');
+    }
+  } finally {
+    manualStopPending = false;
+    syncManualControls();
+    pollManualJob();
+  }
 }
 
 function renderSkeleton() {
@@ -526,7 +751,9 @@ function renderTable() {
     frequencyButton.className = 'ui-btn';
     frequencyButton.dataset.variant = 'outline';
     frequencyButton.dataset.size = 'xs';
-    frequencyButton.textContent = item.frequency ? frequencyLabel(item.frequency) : '继承默认频率';
+    const frequency = item.frequency ?? defaultFrequencies[item.kind];
+    frequencyButton.textContent = frequency ? frequencyLabel(frequency) : '继承默认频率';
+    if (!item.frequency) frequencyButton.title = inheritedFrequencyLabel(item.kind);
     frequencyButton.setAttribute('aria-label', `修改 ${item.name} 的采集频率`);
     frequencyButton.addEventListener('click', () => openFrequencyDialog(`${item.kind}:${item.id}`));
 
@@ -658,6 +885,7 @@ async function fetchCatalog(revealId) {
     requestJson(collectionApi).catch(() => null),
   ]);
   searchCatalogReady = Array.isArray(settings?.search_topics);
+  if (settings) updateDefaultFrequencies(settings);
   defaultMaxVisits = settings?.default_max_visits ?? defaultMaxVisits;
   defaultLookbackDays = settings?.default_lookback_days ?? defaultLookbackDays;
   visitStats = settings?.visit_stats ?? visitStats;
@@ -741,6 +969,7 @@ async function editChannel(path, method, data, message) {
 
 function updateChannelForm() {
   const kind = channelKind.value;
+  channelFrequency.update({placeholder: inheritedFrequencyLabel(kind)});
   for (const [type, fieldset] of [
     ['rss', '#channel-rss-fields'], ['website', '#channel-website-fields'], ['search', '#channel-search-fields'],
   ]) {
@@ -802,13 +1031,24 @@ function frequencyLabel(value) {
   return `每 ${value.slice(0, -1)} ${units[value.at(-1)]}`;
 }
 
+function updateDefaultFrequencies(settings) {
+  defaultFrequencies = Object.fromEntries(kindChoices.map(({value}) => [
+    value, settings.default_frequencies?.[value] ?? settings.default_frequency,
+  ]));
+}
+
+function inheritedFrequencyLabel(kind) {
+  const value = defaultFrequencies[kind];
+  return value ? `继承默认频率（${frequencyLabel(value)}）` : '继承默认频率';
+}
+
 function showFrequencyError(message = '') {
   frequencyError.textContent = message;
   frequencyError.hidden = !message;
 }
 
 function updateFrequencyInput() {
-  const custom = frequencyValue.value === 'custom';
+  const custom = !frequencyField.hidden && frequencyValue.value === 'custom';
   frequencyCustomField.hidden = !custom;
   frequencyCustom.disabled = busy || !custom;
   frequencyCustom.required = custom;
@@ -819,24 +1059,29 @@ function selectFrequencyTarget(key) {
   if (!task) return;
   selectedFrequencyTarget = key;
   frequencyTarget.value = key;
-  const inheritedLabel = collectionSettings
-    ? `继承默认频率（${frequencyLabel(collectionSettings.default_frequency)}）`
-    : '继承默认频率';
-  const options = task.kind === 'default'
-    ? frequencyChoices
-    : [{value: 'inherit', label: inheritedLabel}, ...frequencyChoices];
-  const value = task.frequency ?? 'inherit';
-  const preset = options.some(option => option.value === value);
-  frequencyValue.update({options, value: preset ? value : 'custom'});
-  frequencyCustom.value = preset ? '' : value;
-  const isDefault = task.kind === 'default';
-  const inheritedDays = collectionSettings?.default_lookback_days ?? defaultLookbackDays;
-  frequencyLookbackDays.required = isDefault;
-  frequencyLookbackDays.value = task.inherits_lookback ? '' : String(task.lookback_days ?? inheritedDays);
-  frequencyLookbackDays.placeholder = isDefault ? '' : `继承默认（${inheritedDays} 天）`;
-  frequencyLookbackHint.textContent = isDefault
-    ? '从采集开始时往前计算，1 天等于 24 小时。'
-    : `从采集开始时往前计算，1 天等于 24 小时。留空继承默认的 ${inheritedDays} 天。`;
+  frequencyField.hidden = task.scope === 'default-lookback';
+  frequencyValue.disabled = busy || frequencyField.hidden;
+  if (!frequencyField.hidden) {
+    const options = task.scope === 'default-frequency'
+      ? frequencyChoices
+      : [{value: 'inherit', label: inheritedFrequencyLabel(task.kind)}, ...frequencyChoices];
+    const value = task.frequency ?? 'inherit';
+    const preset = options.some(option => option.value === value);
+    frequencyValue.update({options, value: preset ? value : 'custom'});
+    frequencyCustom.value = preset ? '' : value;
+  }
+  frequencyLookbackField.hidden = task.scope === 'default-frequency';
+  frequencyLookbackDays.disabled = busy || frequencyLookbackField.hidden;
+  const isDefaultLookback = task.scope === 'default-lookback';
+  frequencyLookbackDays.required = isDefaultLookback;
+  if (!frequencyLookbackField.hidden) {
+    const inheritedDays = collectionSettings?.default_lookback_days ?? defaultLookbackDays;
+    frequencyLookbackDays.value = task.inherits_lookback ? '' : String(task.lookback_days ?? inheritedDays);
+    frequencyLookbackDays.placeholder = isDefaultLookback ? '' : `继承默认（${inheritedDays} 天）`;
+    frequencyLookbackHint.textContent = isDefaultLookback
+      ? '从采集开始时往前计算，1 天等于 24 小时。'
+      : `从采集开始时往前计算，1 天等于 24 小时。留空继承默认的 ${inheritedDays} 天。`;
+  }
   updateFrequencyInput();
   showFrequencyError();
 }
@@ -844,10 +1089,14 @@ function selectFrequencyTarget(key) {
 function renderFrequencyTargets(target) {
   frequencyTasks = new Map();
   if (collectionSettings) {
-    frequencyTasks.set('default', {
-      kind: 'default',
-      label: '全局默认（适用于继承默认设置的渠道）',
-      frequency: collectionSettings.default_frequency,
+    for (const {value: kind, label} of kindChoices) {
+      frequencyTasks.set(`default-frequency:${kind}`, {
+        scope: 'default-frequency', kind, group: '默认设置', label: `${label} 默认频率`,
+        frequency: defaultFrequencies[kind],
+      });
+    }
+    frequencyTasks.set('default-lookback', {
+      scope: 'default-lookback', group: '默认设置', label: '全局文章时效',
       lookback_days: collectionSettings.default_lookback_days,
     });
   }
@@ -858,7 +1107,7 @@ function renderFrequencyTargets(target) {
   ];
   for (const [group, tasks, kind] of groups) {
     for (const task of tasks) {
-      frequencyTasks.set(`${kind}:${task.id}`, {...task, kind, group, label: task.name});
+      frequencyTasks.set(`${kind}:${task.id}`, {...task, scope: 'channel', kind, group, label: task.name});
     }
   }
   const options = Array.from(frequencyTasks, ([value, task]) => ({
@@ -872,13 +1121,14 @@ function renderFrequencyTargets(target) {
   if (key) selectFrequencyTarget(key);
 }
 
-async function openFrequencyDialog(target = 'default', focusLookback = false) {
+async function openFrequencyDialog(target = 'default-frequency:rss', focusLookback = false) {
   if (busy) return;
   collectionSettings = null;
   frequencyTasks.clear();
   selectedFrequencyTarget = '';
   frequencyTarget.update({options: [], value: '', placeholder: '正在读取…'});
-  frequencyCustomField.hidden = true;
+  frequencyField.hidden = true;
+  frequencyLookbackField.hidden = true;
   frequencySearchStatus.textContent = '';
   frequencyLookbackDays.value = '';
   frequencyLookbackDays.placeholder = '';
@@ -888,6 +1138,7 @@ async function openFrequencyDialog(target = 'default', focusLookback = false) {
   frequencyDialog.showModal();
   try {
     collectionSettings = await requestJson(collectionApi);
+    updateDefaultFrequencies(collectionSettings);
     if (collectionSettings.search_topics === null) {
       frequencySearchStatus.textContent = '无法读取联网搜索任务，请检查搜索任务文件。';
     } else if (!collectionSettings.search_enabled) {
@@ -900,7 +1151,7 @@ async function openFrequencyDialog(target = 'default', focusLookback = false) {
   } finally {
     setBusy(false);
     if (frequencyTasks.size) {
-      if (focusLookback) frequencyLookbackDays.focus();
+      if (focusLookback && !frequencyLookbackField.hidden) frequencyLookbackDays.focus();
       else frequencyTarget.focus();
     }
   }
@@ -910,17 +1161,26 @@ async function submitFrequency(event) {
   event.preventDefault();
   const task = frequencyTasks.get(selectedFrequencyTarget);
   if (busy || !task) return;
-  const value = frequencyValue.value;
-  const frequency = value === 'inherit' ? null : value === 'custom' ? frequencyCustom.value.trim() : value;
-  const lookback_days = frequencyLookbackDays.value === '' ? null : frequencyLookbackDays.valueAsNumber;
-  if (lookback_days !== null && (!Number.isSafeInteger(lookback_days) || lookback_days < 1)) {
-    showFrequencyError('文章时效须为正整数天数');
-    return;
-  }
   let path = collectionApi;
-  const payload = {frequency, lookback_days};
-  if (task.kind === 'website' || task.kind === 'rss') path = `${channelApi}/${encodeURIComponent(task.id)}`;
-  if (task.kind === 'search') payload.topic_id = task.id;
+  const payload = {};
+  if (task.scope !== 'default-lookback') {
+    const value = frequencyValue.value;
+    payload.frequency = value === 'inherit' ? null : value === 'custom' ? frequencyCustom.value.trim() : value;
+  }
+  if (task.scope !== 'default-frequency') {
+    const days = frequencyLookbackDays.value === '' ? null : frequencyLookbackDays.valueAsNumber;
+    if (days !== null && (!Number.isSafeInteger(days) || days < 1)) {
+      showFrequencyError('文章时效须为正整数天数');
+      return;
+    }
+    payload.lookback_days = days;
+  }
+  if (task.scope === 'default-frequency') {
+    payload.kind = task.kind;
+  } else if (task.scope === 'channel') {
+    if (task.kind === 'search') payload.topic_id = task.id;
+    else path = `${channelApi}/${encodeURIComponent(task.id)}`;
+  }
   setBusy(true);
   showFrequencyError();
   try {
@@ -995,7 +1255,24 @@ resetFiltersBtn.addEventListener('click', resetFilters);
 footerResetBtn.addEventListener('click', resetFilters);
 
 // Dialogs & Actions
-collectAll.addEventListener('click', () => startManualCollection('all'));
+collectAll.addEventListener('click', () => {
+  if (manualRunActive(manualJob)) stopManualCollection();
+  else startManualCollection('all');
+});
+openCollectionProgress.addEventListener('click', () => {
+  collectionRunFeedback.hidden = true;
+  collectionProgressDialog.showModal();
+  openCollectionProgress.setAttribute('aria-expanded', 'true');
+});
+closeCollectionProgress.addEventListener('click', () => collectionProgressDialog.close());
+collectionProgressDialog.addEventListener('close', () => {
+  openCollectionProgress.setAttribute('aria-expanded', 'false');
+  openCollectionProgress.focus();
+});
+collectionProgressDialog.addEventListener('click', event => {
+  if (event.target === collectionProgressDialog) collectionProgressDialog.close();
+});
+drawerStopCollection.addEventListener('click', stopManualCollection);
 editFrequencies.addEventListener('click', () => openFrequencyDialog());
 frequencyForm.addEventListener('submit', submitFrequency);
 closeFrequencyDialog.addEventListener('click', () => frequencyDialog.close());
@@ -1081,7 +1358,7 @@ confirmDeleteBtn.addEventListener('click', () => {
 
 // Global shortcuts
 document.addEventListener('keydown', event => {
-  if (dialog.open || deleteDialog.open || frequencyDialog.open || visitLimitDialog.open) return;
+  if (dialog.open || deleteDialog.open || frequencyDialog.open || visitLimitDialog.open || collectionProgressDialog.open) return;
   const tag = document.activeElement?.tagName;
   if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && tag !== 'INPUT' && tag !== 'TEXTAREA') {
     event.preventDefault();

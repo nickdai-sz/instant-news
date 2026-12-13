@@ -10,8 +10,8 @@ from yaml.nodes import MappingNode
 
 from trendradar.core.collection_schedule import validate_frequency
 from trendradar.core.loader import (
-    _load_storage_config, _load_web_search_config, load_collection_frequency, load_collection_lookback_days,
-    load_collection_max_visits,
+    _load_rss_config, _load_storage_config, _load_web_search_config, load_collection_frequencies,
+    load_collection_frequency, load_collection_lookback_days, load_collection_max_visits,
 )
 from trendradar.core.publication_window import validate_lookback_days
 from trendradar.core.visit_budget import load_visit_stats, validate_max_visits
@@ -49,9 +49,11 @@ def read_channel_defaults(config: Path) -> tuple[int, int]:
 
 
 def read_settings(config: Path, *, work_dir: Path | None = None) -> dict:
-    data = yaml.safe_load(config.read_bytes())
+    try:
+        data = yaml.safe_load(config.read_bytes())
+    except yaml.YAMLError as error:
+        raise ValueError("主配置格式有误") from error
     search = _search_config(data)
-    frequency = load_collection_frequency(data)
     lookback_days = load_collection_lookback_days(data)
     queries = resolve_search_queries_path(search["QUERIES_FILE"])
     try:
@@ -66,10 +68,12 @@ def read_settings(config: Path, *, work_dir: Path | None = None) -> dict:
         except sqlite3.Error:
             pass
     return {
-        "default_frequency": frequency,
+        "default_frequency": load_collection_frequency(data),
+        "default_frequencies": load_collection_frequencies(data),
         "default_max_visits": load_collection_max_visits(data),
         "default_lookback_days": lookback_days,
         "visit_stats": {f"{kind}:{task_id}": row for (kind, task_id), row in stats.items()},
+        "site_channels_enabled": bool(_load_rss_config(data)["ENABLED"]),
         "search_enabled": search["ENABLED"],
         "search_topics": (
             [_public_search_topic(topic, lookback_days) for topic in topics]
@@ -90,6 +94,13 @@ def change_settings(config: Path, payload: dict) -> None:
     with _CONFIG_LOCK:
         if payload.keys() == {"max_visits"}:
             _update_collection_defaults(config, {"default_max_visits": validate_max_visits(payload["max_visits"])})
+            return
+        if payload.keys() == {"kind", "frequency"}:
+            kind = payload["kind"]
+            if kind not in ("rss", "website", "search"):
+                raise ValueError("请选择 RSS、网站或搜索的默认采集频率")
+            frequency = validate_frequency(payload["frequency"], "默认采集频率")
+            _update_collection_defaults(config, {}, frequency_override=(kind, frequency))
             return
         if payload and payload.keys() <= {"frequency", "lookback_days"}:
             values = {}
@@ -166,38 +177,48 @@ def _insert_yaml_field(text: str, mapping: MappingNode, field: str, value: str) 
     return text[:offset] + f"{field}: {value}{newline}{indent}" + text[offset:]
 
 
-def _set_collection_default(text: str, field_name: str, value: str | int) -> str:
-    root = yaml.compose(text, Loader=yaml.SafeLoader)
-    if not isinstance(root, MappingNode):
+def _set_yaml_field(text: str, fields: tuple[str, ...], value: str | int) -> str:
+    mapping = yaml.compose(text, Loader=yaml.SafeLoader)
+    if not isinstance(mapping, MappingNode):
         raise ValueError("主配置须为 YAML 对象")
-    collection = _mapping_value(root, "collection")
+    while len(fields) > 1:
+        child = _mapping_value(mapping, fields[0])
+        if not isinstance(child, MappingNode):
+            break
+        mapping = child
+        fields = fields[1:]
+
+    field_name, *nested = fields
     serialized = json.dumps(value)
-    entry = f"{{{field_name}: {serialized}}}"
-    if collection is None:
-        updated = _insert_yaml_field(text, root, "collection", entry)
-    elif not isinstance(collection, MappingNode):
-        start, end = collection.start_mark.index, collection.end_mark.index
-        prefix = " " if text[start - 1:start] == ":" else ""
-        updated = text[:start] + prefix + entry + text[end:]
-    elif (field := _mapping_value(collection, field_name)) is None:
-        updated = _insert_yaml_field(text, collection, field_name, serialized)
-    else:
-        updated = text[:field.start_mark.index] + serialized + text[field.end_mark.index:]
-    return updated
+    for name in reversed(nested):
+        serialized = f"{{{name}: {serialized}}}"
+    field = _mapping_value(mapping, field_name)
+    if field is None:
+        return _insert_yaml_field(text, mapping, field_name, serialized)
+    start, end = field.start_mark.index, field.end_mark.index
+    prefix = " " if start == end and text[start - 1:start] == ":" else ""
+    return text[:start] + prefix + serialized + text[end:]
 
 
-def _update_collection_defaults(config: Path, values: dict[str, str | int]) -> None:
+def _update_collection_defaults(
+    config: Path, values: dict[str, str | int], *, frequency_override: tuple[str, str] | None = None,
+) -> None:
     text = config.read_bytes().decode("utf-8")
     raw = yaml.safe_load(text)
     if not isinstance(raw, dict):
         raise ValueError("主配置须为 YAML 对象")
-    load_collection_frequency(raw)
+    load_collection_frequencies(raw)
     load_collection_max_visits(raw)
     load_collection_lookback_days(raw)
     updated = text
     for key, value in values.items():
-        updated = _set_collection_default(updated, key, value)
-    expected = {**raw, "collection": {**(raw.get("collection") or {}), **values}}
+        updated = _set_yaml_field(updated, ("collection", key), value)
+    collection = {**(raw.get("collection") or {}), **values}
+    if frequency_override:
+        kind, frequency = frequency_override
+        updated = _set_yaml_field(updated, ("collection", "default_frequencies", kind), frequency)
+        collection["default_frequencies"] = {**(collection.get("default_frequencies") or {}), kind: frequency}
+    expected = {**raw, "collection": collection}
     if yaml.safe_load(updated) != expected:
         raise ValueError("主配置的采集设置无法单独更新")
     if updated != text:

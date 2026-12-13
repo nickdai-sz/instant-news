@@ -225,6 +225,19 @@ def load_collection_frequency(config_data: Dict) -> str:
     return validate_frequency(collection.get("default_frequency", "always"), "collection.default_frequency")
 
 
+def load_collection_frequencies(config_data: Dict) -> dict[str, str]:
+    fallback = load_collection_frequency(config_data)
+    collection = config_data.get("collection") or {}
+    defaults = {"rss": "1h", "website": fallback, "search": fallback}
+    configured = collection.get("default_frequencies", {})
+    if not isinstance(configured, dict) or configured.keys() - defaults.keys():
+        raise ValueError("collection.default_frequencies 仅支持 rss、website、search")
+    return {
+        kind: validate_frequency(configured.get(kind, default), f"collection.default_frequencies.{kind}")
+        for kind, default in defaults.items()
+    }
+
+
 def load_collection_max_visits(config_data: Dict) -> int:
     collection = config_data.get("collection") or {}
     if not isinstance(collection, dict):
@@ -726,6 +739,7 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     # 统一调度配置
     config["SCHEDULE"] = _load_schedule_config(config_data)
     config["COLLECTION_FREQUENCY"] = load_collection_frequency(config_data)
+    config["COLLECTION_FREQUENCIES"] = load_collection_frequencies(config_data)
     config["COLLECTION_MAX_VISITS"] = load_collection_max_visits(config_data)
     config["COLLECTION_LOOKBACK_DAYS"] = load_collection_lookback_days(config_data)
     config["_TIMELINE_DATA"] = _load_timeline_data(

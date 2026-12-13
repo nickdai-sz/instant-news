@@ -70,3 +70,16 @@ class ArticlePushTests(unittest.TestCase):
             result = inbox.search("正文第二段", 1)["items"][0]
             self.assertEqual(result["article"], article)
             self.assertIn("来源：能源站", result["content"])
+
+    def test_structured_inbox_keeps_same_titled_website_articles_at_distinct_urls(self):
+        with tempfile.TemporaryDirectory() as root:
+            inbox = Inbox(Path(root) / "inbox.db")
+            for url, accepted in (
+                ("https://example.org/penalty/1", (1, 0)),
+                ("https://example.org/penalty/2", (1, 0)),
+                ("https://example.org/penalty/1?utm_source=listing", (0, 1)),
+            ):
+                article = article_payload("行政处罚决定书", url, "监管机构", "website")
+                result = inbox.save(article["title"], format_article_text(article), url, "website", article)
+                self.assertEqual(result[1:], accepted)
+            self.assertEqual(inbox.search("", 1)["total"], 2)

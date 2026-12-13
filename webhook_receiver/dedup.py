@@ -48,10 +48,13 @@ def _claim(db: sqlite3.Connection, title: str, url: str, fallback: str = "") -> 
     return inserted.rowcount == len(keys)
 
 
-def filter_delivery(db: sqlite3.Connection, title: str, content: str, url: str = "") -> tuple[str, int, int]:
-    """Keep first arrivals and reserve their title and URL in the caller's transaction."""
+def filter_delivery(
+    db: sqlite3.Connection, title: str, content: str, url: str = "", *, url_identity: bool = False,
+) -> tuple[str, int, int]:
+    """Deduplicate in the caller's transaction using the delivery's identity policy."""
     if url:
-        return (content, 1, 0) if _claim(db, title, url, content) else ("", 0, 1)
+        identity_title = "" if url_identity else title
+        return (content, 1, 0) if _claim(db, identity_title, url, content) else ("", 0, 1)
     kept = []
     accepted = duplicates = 0
     skip_details = False
