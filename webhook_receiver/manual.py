@@ -34,6 +34,18 @@ def _snapshot(job: dict) -> dict:
     return {**job, "tasks": [task.copy() for task in job["tasks"]]}
 
 
+def _pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 class ManualCollection:
     def __init__(self, config: Path, inbox_dir: Path):
         self.config = config
@@ -45,9 +57,12 @@ class ManualCollection:
         self.queue = deque()
         self.recent_jobs = deque(maxlen=100)
         self._process = None
+        self._attached_pid = None
         self._stop_deadline = None
         self._progress_path = None
         self._progress_offset = 0
+        self._active_meta_path = self.inbox_dir / "active-collection.json"
+        self._recover_active_job()
 
     def status(self) -> dict:
         with self.lock:
@@ -101,11 +116,26 @@ class ManualCollection:
             state = self.job["state"]
             if state in ("stopping", "stopped"):
                 return self._status()
-            if state != "running" or self._process.poll() is not None:
+            if state != "running":
                 return None
-            try:
-                self._process.terminate()
-            except ProcessLookupError:
+            if self._process is not None:
+                if self._process.poll() is not None:
+                    return None
+                try:
+                    self._process.terminate()
+                except ProcessLookupError:
+                    return None
+            elif self._attached_pid is not None:
+                if not _pid_alive(self._attached_pid):
+                    return None
+                try:
+                    if os.name == "posix":
+                        os.killpg(self._attached_pid, signal.SIGTERM)
+                    else:
+                        os.kill(self._attached_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    return None
+            else:
                 return None
             self.job["state"] = "stopping"
             self._stop_deadline = monotonic() + STOP_GRACE_SECONDS
@@ -123,6 +153,7 @@ class ManualCollection:
                 code = self._wait_for_exit(self._process)
                 self._read_progress()
                 self._clear_progress()
+                self._clear_active_meta()
                 self._finish_job(self.job, code, stopped=self.job["state"] == "stopping")
                 self._process = None
                 self._stop_deadline = None
@@ -137,6 +168,75 @@ class ManualCollection:
                         continue
                     self.job["state"] = "running"
                     break
+
+    def _save_active_meta(self, pid: int, job: dict) -> None:
+        if type(pid) is not int or pid <= 0 or self._progress_path is None:
+            return
+        try:
+            self._active_meta_path.write_text(
+                json.dumps({
+                    "pid": pid,
+                    "job": _snapshot({**job, "state": "running"}),
+                    "progress_path": str(self._progress_path),
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            logger.exception("无法保存活动采集任务状态")
+
+    def _clear_active_meta(self) -> None:
+        try:
+            self._active_meta_path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("无法清理活动采集任务状态")
+
+    def _recover_active_job(self) -> None:
+        if not self._active_meta_path.exists():
+            return
+        try:
+            data = json.loads(self._active_meta_path.read_text(encoding="utf-8"))
+            pid = data.get("pid")
+            job = data.get("job")
+            progress = Path(data["progress_path"])
+        except (OSError, ValueError, KeyError, TypeError):
+            self._clear_active_meta()
+            return
+        if not isinstance(job, dict) or not _pid_alive(pid) or not progress.exists():
+            self._clear_active_meta()
+            return
+        self.job = {**job, "state": "running"}
+        self._attached_pid = pid
+        self._progress_path = progress
+        self._progress_offset = 0
+        self._read_progress()
+        Thread(target=self._watch_attached, daemon=True).start()
+
+    def _watch_attached(self) -> None:
+        with self.lock:
+            while self._attached_pid is not None and _pid_alive(self._attached_pid):
+                delay = WATCH_INTERVAL_SECONDS
+                if self._stop_deadline is not None:
+                    remaining = self._stop_deadline - monotonic()
+                    if remaining <= 0:
+                        self._stop_deadline = None
+                        try:
+                            if os.name == "posix":
+                                os.killpg(self._attached_pid, signal.SIGKILL)
+                            else:
+                                os.kill(self._attached_pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                    else:
+                        delay = min(delay, remaining)
+                self.lock.wait(delay)
+            if self._attached_pid is None:
+                return
+            self._read_progress()
+            self._clear_progress()
+            self._clear_active_meta()
+            self._finish_job(self.job, 0, stopped=self.job["state"] == "stopping")
+            self._attached_pid = None
+            self._stop_deadline = None
 
     def _wait_for_exit(self, process: subprocess.Popen) -> int:
         # Poll and signal under the same lock so the worker cannot be reaped
@@ -266,10 +366,12 @@ class ManualCollection:
         try:
             os.close(descriptor)
             with (self.inbox_dir / "manual-collection.log").open("ab") as log:
-                return subprocess.Popen(
+                process = subprocess.Popen(
                     command, cwd=self.work_dir, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                     start_new_session=os.name == "posix",
                 )
+            self._save_active_meta(process.pid, job)
+            return process
         except OSError:
             self._clear_progress()
             raise

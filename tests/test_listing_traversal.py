@@ -245,6 +245,57 @@ class ListingTraversalTests(unittest.TestCase):
         self.assertEqual(list(rows.keys()), [base + "/news/1", base + "/news/2"])
         llm.assert_called_once_with(page)
 
+    def test_multiline_card_fast_path_extracts_without_llm(self):
+        from urllib.parse import urlsplit
+        from trendradar.crawler.agent_browser.extraction import extract_listing_records
+
+        base = "https://finance.example.com"
+        page = {
+            "url": base + "/a/ccjdd.html",
+            "raw_markdown": (
+                f"  * [![](https://img.example.com/1.jpg)]({base}/a/1.html)\n"
+                f"[国投策略：2027 新杠铃的开端]({base}/a/1.html)\n"
+                "摘要内容...\n"
+                "2026年12月13日 20:30\n"
+                f"  * [![](https://img.example.com/2.jpg)]({base}/a/2.html)\n"
+                f"[华安策略：风险偏好有望迎来修复]({base}/a/2.html)\n"
+                "摘要内容二...\n"
+                "2026年12月13日 20:00\n"
+            ),
+        }
+        llm = Mock()
+        feed = FeedConfig("site", "Site", page["url"], kind="website", automatic_listing=True)
+        rows, scoped = extract_listing_records(page, urlsplit(page["url"]), feed, listing_decider=llm)
+        self.assertTrue(scoped)
+        self.assertEqual(list(rows.keys()), [base + "/a/1.html", base + "/a/2.html"])
+        self.assertEqual(rows[base + "/a/1.html"][1], "2026年12月13日 20:30")
+        llm.assert_not_called()
+
+    def test_channel_time_limit_stops_cleanly_and_keeps_collected_articles(self):
+        base = "https://example.org"
+        p1, p2 = base + "/n/1", base + "/n/2"
+        pages = {
+            p1: {
+                "url": p1,
+                "articles": [{"title": "第一条", "url": base + "/a", "published": "2026-12-12T10:00:00+08:00"}],
+                "entries": [next_link(p2)],
+                "groups": [{"id": 1, "markup": "nav pagination", "text": "1 2"}],
+            },
+            p2: {
+                "url": p2,
+                "articles": [{"title": "第二条", "url": base + "/b", "published": "2026-12-12T09:00:00+08:00"}],
+            },
+        }
+        browser = FakeBrowser(pages)
+        feed = FeedConfig("site", "Site", p1, kind="website", automatic_listing=True)
+        collector = WebsiteCollector(browser, default_timezone="Asia/Shanghai", channel_timeout=300)
+        # First monotonic() sets deadline = 0 + 300; second check (before page 1) is 10; third check (before advance) is 305.
+        with patch("trendradar.crawler.agent_browser.website_collection.time.monotonic", side_effect=[0.0, 10.0, 305.0]):
+            articles = collector.fetch(feed, window=WINDOW)
+        self.assertEqual([a.url for a in articles], [base + "/a"])
+        self.assertEqual(collector.status.stop_reason, "time_limit")
+        self.assertIn("5 分钟", collector.status.error)
+
 
 if __name__ == "__main__":
     unittest.main()

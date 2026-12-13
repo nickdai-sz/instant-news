@@ -51,7 +51,7 @@ class VisitBudgetTests(unittest.TestCase):
         )
         opened = []
 
-        def execute(action, *args):
+        def execute(action, *args, **_):
             if action == "open":
                 opened.append(args[0])
                 if len(opened) == 1:

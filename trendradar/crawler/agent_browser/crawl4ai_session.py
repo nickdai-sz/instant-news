@@ -43,12 +43,15 @@ class Crawl4AISession:
         finally:
             self._responses.put(None)
 
-    def _request(self, args):
+    def _request(self, args, *, max_wait=None):
         timeout = args[1].get("timeout", 60) if args[0] == "llm" else self.timeout
+        wait_seconds = timeout + 10
+        if max_wait is not None:
+            wait_seconds = min(wait_seconds, max(1.0, max_wait))
         try:
             self._process.stdin.write(json.dumps(args) + "\n")
             self._process.stdin.flush()
-            line = self._responses.get(timeout=timeout + 10)
+            line = self._responses.get(timeout=wait_seconds)
         except (OSError, UnicodeError, Empty) as error:
             self._stop()
             raise BrowserError(f"Crawl4AI 浏览器命令超时或会话中断（{args[0]}）") from error
@@ -87,15 +90,15 @@ class Crawl4AISession:
         self._reader = None
         self._responses = Queue()
 
-    def run(self, *args):
+    def run(self, *args, max_wait=None):
         command = args[0]
         if command == "close":
             try:
-                return self._request(args) if self._process else {}
+                return self._request(args, max_wait=5.0) if self._process else {}
             finally:
                 self._stop()
         if self._process is None:
             if command != "open":
                 raise BrowserError("Crawl4AI 会话尚未打开页面")
             self._start()
-        return self._request(args)
+        return self._request(args, max_wait=max_wait)

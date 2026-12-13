@@ -156,6 +156,43 @@ def _records_from_markdown(page: dict) -> list[dict]:
     return records
 
 
+_STANDALONE_DATE_RE = re.compile(
+    r"^\s*(?:发布时间|发布日期|时间|日期)?\s*[：:]?\s*"
+    r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)"
+    r"(?:(?:[\sT]+|-)(\d{1,2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?))?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _records_from_markdown_cards(page: dict) -> list[dict]:
+    """Match multi-line news cards where a title link is followed within a few lines by a date."""
+    markdown = page.get("raw_markdown") or page.get("markdown") or ""
+    if not markdown:
+        return []
+    base_url = page.get("url", "")
+    lines = [line.strip() for line in markdown.splitlines() if line.strip()]
+    records = []
+    for idx, line in enumerate(lines):
+        matches = _MD_LINK_RE.findall(line)
+        if len(matches) != 1:
+            continue
+        raw_title, href = matches[0]
+        title = clean_text(raw_title)
+        if not title or len(title) < 6:
+            continue
+        for lookahead in range(idx + 1, min(idx + 5, len(lines))):
+            candidate = lines[lookahead]
+            if _MD_LINK_RE.search(candidate):
+                break
+            match = _STANDALONE_DATE_RE.match(candidate)
+            if match:
+                day, clock = match.groups()
+                published = f"{day} {clock}" if clock else day
+                records.append({"title": title, "url": urljoin(base_url, href), "published": published, "pinned": False})
+                break
+    return records
+
+
 def _filter_records(raw_records: list[dict], page_url: str, origin, feed) -> tuple[dict, bool]:
     rows = {}
     scoped = bool(raw_records)
@@ -188,7 +225,7 @@ def extract_listing_records(page: dict, origin, feed, *, listing_decider=None) -
     if page.get("articles"):
         return _filter_records(page["articles"], page["url"], origin, feed)
 
-    for fast_extractor in (_records_from_markdown, _records_from_tables):
+    for fast_extractor in (_records_from_markdown, _records_from_markdown_cards, _records_from_tables):
         candidates = fast_extractor(page)
         if candidates:
             rows, scoped = _filter_records(candidates, page["url"], origin, feed)
@@ -201,7 +238,7 @@ def extract_listing_records(page: dict, origin, feed, *, listing_decider=None) -
             return _filter_records(llm_records, page["url"], origin, feed)
 
     # If LLM is unavailable or returned nothing, still keep a single fast-path match if present.
-    for fast_extractor in (_records_from_markdown, _records_from_tables):
+    for fast_extractor in (_records_from_markdown, _records_from_markdown_cards, _records_from_tables):
         candidates = fast_extractor(page)
         if candidates:
             rows, scoped = _filter_records(candidates, page["url"], origin, feed)

@@ -82,6 +82,7 @@ class RSSFetcher:
             ai_config=ai_config,
             timeout=browser_config.get("timeout", 12),
             interval=browser_config.get("interval", 2),
+            channel_timeout=browser_config.get("channel_timeout", 300),
             default_timezone=self.timezone,
         )
 

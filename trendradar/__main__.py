@@ -2188,6 +2188,7 @@ def _export_website(args) -> int:
         browser = AgentBrowser(
             runtime_python=settings.get("runtime_python", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
+            channel_timeout=settings.get("channel_timeout", 300),
             default_timezone=timezone,
             llm_config=settings.get("llm", {}),
             ai_config=config.get("AI"),

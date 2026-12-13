@@ -17,6 +17,11 @@ from .publication_date import parse_publication_date
 
 
 LISTING_RETRY_DELAYS = (1, 2)
+DEFAULT_CHANNEL_TIMEOUT = 300
+
+
+class ChannelTimeLimitReached(Exception):
+    """Raised when a single channel exceeds its hard wall-clock budget."""
 
 
 @dataclass
@@ -32,15 +37,21 @@ class WebsiteCollector:
     """Coordinate listing, pagination and detail reads on top of Crawl4AI."""
 
     def __init__(
-        self, browser, *, default_timezone="",
+        self, browser, *, default_timezone="", channel_timeout=DEFAULT_CHANNEL_TIMEOUT,
         pagination_decider=None, listing_decider=None, detail_decider=None,
     ):
         self.browser = browser
         self.default_timezone = default_timezone
+        self.channel_timeout = channel_timeout
         self.pagination_decider = pagination_decider
         self.listing_decider = listing_decider
         self.detail_decider = detail_decider
         self.status = ListingStatus()
+
+    def _check_deadline(self, deadline: float | None) -> None:
+        if deadline is not None and time.monotonic() >= deadline:
+            minutes = int(round(self.channel_timeout / 60)) if self.channel_timeout else 5
+            raise ChannelTimeLimitReached(f"达到单渠道采集时间上限（{minutes} 分钟）")
 
     def _detail_article(self, detail_browser, origin, url, feed, source_zone, *,
                         listing_title="", published_at=""):
@@ -57,6 +68,9 @@ class WebsiteCollector:
 
     def fetch(self, feed, *, window=None):
         self.status = ListingStatus()
+        deadline = (time.monotonic() + self.channel_timeout) if self.channel_timeout and self.channel_timeout > 0 else None
+        if hasattr(self.browser, "_deadline"):
+            self.browser._deadline = deadline
         page = self.browser._open_page(feed.url, include_controls=True)
         origin = urlsplit(page["url"])
         source_zone = feed.article_timezone or self.default_timezone
@@ -87,17 +101,20 @@ class WebsiteCollector:
                     scoped = False
                     fresh = False
                     for attempt in range(len(LISTING_RETRY_DELAYS) + 1):
+                        self._check_deadline(deadline)
                         if not _on_site(page["url"], origin):
                             raise RestrictedPage("翻页后跳转至其他站点")
-                        final_attempt = attempt == len(LISTING_RETRY_DELAYS)
+                        rich_content = len((page.get("raw_markdown") or page.get("markdown") or "").strip()) >= 400
+                        use_llm_now = (attempt == len(LISTING_RETRY_DELAYS)) or (attempt == 0 and not self.status.pages and rich_content)
                         rows, scoped = extract_listing_records(
                             page, origin, feed,
-                            listing_decider=self.listing_decider if final_attempt else None,
+                            listing_decider=self.listing_decider if use_llm_now else None,
                         )
                         fresh = any(url not in seen for url in rows)
                         if fresh:
                             break
                         if attempt < len(LISTING_RETRY_DELAYS):
+                            self._check_deadline(deadline)
                             time.sleep(LISTING_RETRY_DELAYS[attempt])
                             page = self.browser._read_current(origin.hostname, include_controls=True)
                     if not fresh:
@@ -126,6 +143,7 @@ class WebsiteCollector:
                         detail = None
                         detail_attempted = not document and position == "uncertain"
                         if detail_attempted:
+                            self._check_deadline(deadline)
                             if detail_browser is None:
                                 detail_browser = self.browser._new_detail_browser()
                             report_task(
@@ -180,12 +198,22 @@ class WebsiteCollector:
                         self.status.stop_reason = "item_limit"
                         self.status.error = "达到条数上限，尚未确认已覆盖时间范围"
                         break
+                    self._check_deadline(deadline)
                     page = _advance(self.browser, origin, page["url"], action)
+                except ChannelTimeLimitReached as error:
+                    self.status.stop_reason = "time_limit"
+                    self.status.error = str(error)
+                    break
                 except VisitLimitReached as error:
                     self.status.stop_reason = "visit_limit"
                     self.status.error = str(error)
                     break
                 except BrowserError as error:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        minutes = int(round(self.channel_timeout / 60)) if self.channel_timeout else 5
+                        self.status.stop_reason = "time_limit"
+                        self.status.error = f"达到单渠道采集时间上限（{minutes} 分钟）"
+                        break
                     if not self.status.pages:
                         raise
                     self.status.stop_reason = "listing_error"
@@ -195,6 +223,13 @@ class WebsiteCollector:
             for article in list(articles.values())[:limit or None]:
                 if article.url not in pending_content:
                     continue
+                try:
+                    self._check_deadline(deadline)
+                except ChannelTimeLimitReached as error:
+                    if not self.status.error:
+                        self.status.stop_reason = "time_limit"
+                        self.status.error = str(error)
+                    break
                 if detail_browser is None:
                     detail_browser = self.browser._new_detail_browser()
                 report_task(
@@ -214,6 +249,13 @@ class WebsiteCollector:
                         self.status.error = str(error)
                     break
                 except BrowserError:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        details_read -= 1
+                        minutes = int(round(self.channel_timeout / 60)) if self.channel_timeout else 5
+                        if not self.status.error:
+                            self.status.stop_reason = "time_limit"
+                            self.status.error = f"达到单渠道采集时间上限（{minutes} 分钟）"
+                        break
                     continue
                 if detail:
                     article.content = detail.content
@@ -225,6 +267,8 @@ class WebsiteCollector:
                     detail_pages=details_read, items=len(articles),
                 )
         finally:
+            if hasattr(self.browser, "_deadline"):
+                self.browser._deadline = None
             if detail_browser is not None and detail_browser is not self.browser:
                 detail_browser.last_navigation = {}
                 detail_browser.close()

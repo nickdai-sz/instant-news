@@ -16,7 +16,7 @@ from .website_collection import WebsiteCollector
 
 class AgentBrowser:
     def __init__(
-        self, *, timeout=12, interval=2,
+        self, *, timeout=12, interval=2, channel_timeout=300,
         default_timezone="", pagination_decider=None,
         listing_decider=None, detail_decider=None,
         runtime_python="", llm_config=None, ai_config=None,
@@ -24,6 +24,8 @@ class AgentBrowser:
         self.runtime_python = runtime_python
         self.timeout = timeout
         self.interval = interval
+        self.channel_timeout = channel_timeout
+        self._deadline = None
         self._runtime = None
         self._navigation_origin = None
         self.llm_config = dict(llm_config or {})
@@ -42,11 +44,17 @@ class AgentBrowser:
 
         self._collector = WebsiteCollector(
             self, default_timezone=default_timezone,
+            channel_timeout=channel_timeout,
             pagination_decider=pagination_decider,
             listing_decider=listing_decider,
             detail_decider=detail_decider,
         )
         self.last_navigation = {}
+
+    def _remaining_seconds(self) -> float | None:
+        if self._deadline is None:
+            return None
+        return self._deadline - time.monotonic()
 
     def _run(self, *args):
         if args[0] in {"open", "click"}:
@@ -58,6 +66,11 @@ class AgentBrowser:
             if self.runtime_python:
                 options["runtime_python"] = self.runtime_python
             self._runtime = Crawl4AISession(**options)
+        if args[0] != "close" and self._deadline is not None:
+            remaining = self._remaining_seconds()
+            if remaining is not None and remaining <= 0:
+                raise BrowserError("达到单渠道采集时间上限")
+            return self._runtime.run(*args, max_wait=remaining)
         return self._runtime.run(*args)
 
     def _llm_extract(self, instruction: str, content: str, schema: dict, required_key: str, *, max_tokens=1800) -> dict:
@@ -120,10 +133,12 @@ class AgentBrowser:
         # A detail visit must not replace the current AJAX listing page.
         detail_browser = AgentBrowser(
             timeout=self.timeout, interval=self.interval,
+            channel_timeout=self.channel_timeout,
             default_timezone=self._collector.default_timezone,
             runtime_python=self.runtime_python, llm_config=self.llm_config,
             ai_config=self._ai_config,
         )
+        detail_browser._deadline = self._deadline
         detail_browser.last_navigation = self.last_navigation
         return detail_browser
 

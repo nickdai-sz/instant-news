@@ -75,7 +75,7 @@ class BrowserWorker:
         self.page = page
         return page
 
-    def _run_config(self, *, js_only=False):
+    def _run_config(self, *, js_only=False, include_controls=False):
         from crawl4ai import CacheMode, CrawlerRunConfig
         from crawl4ai.content_filter_strategy import PruningContentFilterLXML
         from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
@@ -85,8 +85,8 @@ class BrowserWorker:
             cache_mode=CacheMode.DISABLED,
             verbose=False,
             js_only=js_only,
-            wait_until="networkidle",
-            delay_before_return_html=1.0,
+            wait_until="networkidle" if include_controls else "domcontentloaded",
+            delay_before_return_html=0.5 if include_controls else 0.3,
             page_timeout=self.timeout_ms,
             markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilterLXML()),
         )
@@ -125,13 +125,13 @@ class BrowserWorker:
             ))
             self.crawler.crawler_strategy.set_hook("before_goto", self._remember_page)
             await self.crawler.start()
-        result = await self.crawler.arun(url=url, config=self._run_config(js_only=False))
+        result = await self.crawler.arun(url=url, config=self._run_config(js_only=False, include_controls=include_controls))
         if self.page is None or (not result.success and not result.status_code):
             raise RuntimeError(result.error_message or "Crawl4AI 未能打开页面")
         return await self._serialize_result(result, include_controls=include_controls)
 
     async def _read(self, include_controls=False):
-        result = await self.crawler.arun(url=self.page.url, config=self._run_config(js_only=True))
+        result = await self.crawler.arun(url=self.page.url, config=self._run_config(js_only=True, include_controls=include_controls))
         if not result.success and not result.status_code:
             raise RuntimeError(result.error_message or "Crawl4AI 未能读取当前页面")
         return await self._serialize_result(result, include_controls=include_controls)
@@ -155,9 +155,9 @@ class BrowserWorker:
         target = self.page.locator(args[0]).first
         if command == "click":
             await target.click(timeout=self.timeout_ms)
-            await self.page.wait_for_timeout(1200)
+            await self.page.wait_for_timeout(600)
             try:
-                await self.page.wait_for_load_state("networkidle", timeout=min(self.timeout_ms, 5000))
+                await self.page.wait_for_load_state("networkidle", timeout=min(self.timeout_ms, 4000))
             except Exception:
                 pass
         elif command == "scrollintoview":
