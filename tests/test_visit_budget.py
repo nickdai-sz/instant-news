@@ -1,7 +1,6 @@
 import json
 import unittest
 from pathlib import Path
-from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -48,29 +47,30 @@ class VisitBudgetTests(unittest.TestCase):
     def test_website_keeps_fetched_articles_when_the_next_detail_would_exceed_limit(self):
         feed = RSSFeedConfig(
             "site", "Site", "https://example.org/news/", kind="website",
-            article_path=r"/news/\d+", max_visits=2,
+            max_visits=2,
         )
-        listing = '<a href="/news/1">第一篇</a><a href="/news/2">第二篇</a>'
-        article = ('<article><h1>第一篇</h1><time datetime="2026-12-11">12 月 11 日</time>'
-                   '<p>这是足够长的公开新闻原文，用于验证第一页的正文是否保留。</p></article>')
         opened = []
 
-        def execute(argv, **_):
-            if argv[-2] == "open":
-                opened.append(argv[-1])
-                data = {"url": argv[-1]}
-            elif argv[-2] == "eval":
-                data = {"result": json.dumps({
-                    "url": opened[-1], "status": 200, "html": listing if len(opened) == 1 else article,
-                })}
-            else:
-                data = {}
-            return CompletedProcess(argv, 0, stdout=json.dumps({"success": True, "data": data}))
+        def execute(action, *args):
+            if action == "open":
+                opened.append(args[0])
+                if len(opened) == 1:
+                    return {
+                        "url": args[0], "status": 200, "title": "News",
+                        "articles": [
+                            {"title": "第一篇", "url": feed.url + "1", "published": ""},
+                            {"title": "第二篇", "url": feed.url + "2", "published": ""},
+                        ],
+                    }
+                return {
+                    "url": args[0], "status": 200, "title": "第一篇",
+                    "metadata": {"datePublished": "2026-12-11"},
+                    "markdown": "这是足够长的公开新闻原文，用于验证第一页的正文是否保留。",
+                }
+            return {}
 
-        with (
-            patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=execute),
-            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy"),
-        ):
+        with patch("trendradar.crawler.agent_browser.browser.Crawl4AISession") as session:
+            session.return_value.run.side_effect = execute
             result = RSSFetcher([feed], browser_config={"interval": 0}).fetch_all()
 
         self.assertEqual(opened, [feed.url, feed.url + "1"])

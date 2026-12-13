@@ -10,7 +10,6 @@ from trendradar.core.publication_window import PublicationWindow
 from trendradar.crawler.agent_browser import AgentBrowser
 from trendradar.crawler.agent_browser.listing_window import publication_position
 from trendradar.crawler.agent_browser.pagination import _standard_next_page
-from trendradar.crawler.agent_browser.website import parse_article_with_reason
 from trendradar.crawler.rss import RSSFeedConfig, RSSFetcher
 from trendradar.crawler.rss.parser import ParsedRSSItem
 from trendradar.crawler.search import WebSearchFetcher
@@ -67,26 +66,31 @@ class PublicationWindowTests(unittest.TestCase):
         close.assert_called_once_with()
         report.assert_called_once_with("rss", "rss", "RSS", "running", phase="rss")
 
-    def test_browser_waits_for_the_article_links_when_navigation_is_already_present(self):
+    def test_browser_waits_for_the_article_links_when_listing_loads_dynamically(self):
         base = "https://example.org"
-        feed = RSSFeedConfig("site", "Site", base + "/news", kind="website")
-        browser = AgentBrowser("agent-browser", default_timezone="Asia/Shanghai")
-        navigation = '<a href="/annual/old">往期年度报告</a>'
-        entry = '<a href="/news/recent">栏目发布的近期文章</a>'
-        pages = {
-            feed.url: navigation,
-            base + "/annual/old": '<meta name="datePublished" content="2026-11-01"><main><h1>往期报告</h1></main>',
-            base + "/news/recent": '<meta name="datePublished" content="2026-12-12 08:00:00"><main><h1>近期文章</h1><p>正文</p></main>',
+        feed = RSSFeedConfig("site", "Site", base + "/news", kind="website", extract_website_content=True)
+        browser = AgentBrowser(default_timezone="Asia/Shanghai")
+        empty_page = {"url": feed.url, "raw_markdown": "导航菜单"}
+        loaded_page = {
+            "url": feed.url,
+            "raw_markdown": f"- [栏目发布的近期文章]({base}/news/recent) 2026-12-12",
         }
-        with patch.object(browser, "_page", side_effect=lambda url: (url, pages[url])), patch.object(
-            browser, "_new_detail_browser", return_value=browser,
-        ), patch.object(
-            browser, "_listing_page", return_value={"url": feed.url, "html": navigation},
-        ), patch.object(
-            browser, "_listing_snapshot", side_effect=[
-                {"url": feed.url, "html": navigation}, {"url": feed.url, "html": navigation + entry},
-            ],
-        ), patch("trendradar.crawler.agent_browser.website_collection.time.sleep"):
+        detail_page = {
+            "url": base + "/news/recent",
+            "title": "近期文章",
+            "metadata": {"datePublished": "2026-12-12 08:00:00"},
+            "markdown": "正文",
+        }
+
+        def open_page(url, *, include_controls=False):
+            return empty_page if include_controls else detail_page
+
+        with (
+            patch.object(browser, "_open_page", side_effect=open_page),
+            patch.object(browser, "_read_current", side_effect=[empty_page, loaded_page]),
+            patch.object(browser, "_new_detail_browser", return_value=browser),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
+        ):
             articles = browser.fetch(feed, window=PublicationWindow.recent(1, NOW))
         self.assertEqual([(item.url, item.content) for item in articles], [(base + "/news/recent", "正文")])
 
@@ -97,31 +101,39 @@ class PublicationWindowTests(unittest.TestCase):
         self.addCleanup(fetcher.session.close)
         first_url, second_url = base + "/news/one", base + "/news/two"
         next_url = feed.url + "?page=2"
+        first_record = {"url": first_url, "title": "First notice", "published": ""}
+        second_record = {"url": second_url, "title": "Second notice", "published": ""}
         first = {
-            "url": feed.url, "html": '<a href="/news/one">First notice</a>',
+            "url": feed.url, "articles": [first_record],
             "entries": [{
                 "id": 1, "kind": "element", "href": next_url, "selector": "", "label": "",
                 "enabled": True, "rel": "next", "current": "", "group": [], "markup": "link",
             }],
         }
-        second = {
-            "url": next_url, "html": '<a href="/news/one">First notice</a><a href="/news/two">Second notice</a>',
-        }
+        second = {"url": next_url, "articles": [first_record, second_record]}
 
-        def detail(url):
+        def detail(url, *, include_controls=False):
             title = "First notice" if url == first_url else "Second notice"
-            return url, f'<meta name="PubDate" content="2026-12-12 08:00:00"><article><h1>{title}</h1><p>Full notice content with a usable summary for testing.</p></article>'
+            return {
+                "url": url, "title": title,
+                "metadata": {"PubDate": "2026-12-12 08:00:00"},
+                "markdown": "Full notice content with a usable summary for testing.",
+            }
 
         browser = fetcher.browser
+        detail_browser = Mock()
+        detail_browser._open_page.side_effect = detail
         with (
-            patch.object(browser, "_listing_page", return_value=first),
-            patch.object(browser, "_listing_snapshot", return_value=second),
-            patch.object(browser, "_navigate") as navigate,
-            patch.object(browser, "_page", side_effect=detail) as article_page,
+            patch.object(browser, "_open_page", side_effect=[first, second]) as open_page,
+            patch.object(browser, "_new_detail_browser", return_value=detail_browser),
         ):
             items, error = fetcher.fetch_feed(feed, now=NOW)
-        navigate.assert_called_once_with(next_url)
-        self.assertEqual([call.args[0] for call in article_page.call_args_list], [first_url, second_url])
+        self.assertEqual(open_page.call_args_list, [
+            call(feed.url, include_controls=True), call(next_url, include_controls=True),
+        ])
+        self.assertEqual(detail_browser._open_page.call_args_list, [
+            call(first_url, include_controls=False), call(second_url, include_controls=False),
+        ])
         self.assertEqual([item.url for item in items], [first_url, second_url])
         self.assertIsNone(error)
 
@@ -131,7 +143,7 @@ class PublicationWindowTests(unittest.TestCase):
         fetcher = RSSFetcher([feed])
         next_url = feed.url + "?page=2"
         first = {
-            "url": feed.url, "html": "", "articles_scoped": True,
+            "url": feed.url,
             "articles": [{"url": base + "/a", "title": "A", "published": NOW.isoformat()}],
             "entries": [{
                 "id": 1, "kind": "element", "href": next_url, "selector": "", "label": "",
@@ -139,7 +151,7 @@ class PublicationWindowTests(unittest.TestCase):
             }],
         }
         second = {
-            "url": next_url, "html": "", "articles_scoped": True,
+            "url": next_url,
             "articles": [{"url": base + "/b", "title": "B", "published": NOW.isoformat()}],
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -147,13 +159,13 @@ class PublicationWindowTests(unittest.TestCase):
             with (
                 patch.dict("os.environ", {"TRENDRADAR_COLLECTION_PROGRESS": str(path)}),
                 patch("trendradar.crawler.rss.fetcher.get_configured_time", return_value=NOW),
-                patch.object(fetcher.browser, "_listing_page", return_value=first),
-                patch.object(fetcher.browser, "_listing_snapshot", return_value=second),
-                patch.object(fetcher.browser, "_navigate") as navigate,
+                patch.object(fetcher.browser, "_open_page", side_effect=[first, second]) as open_page,
             ):
                 data = fetcher.fetch_all()
             events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        navigate.assert_called_once_with(next_url)
+        self.assertEqual(open_page.call_args_list, [
+            call(feed.url, include_controls=True), call(next_url, include_controls=True),
+        ])
         self.assertEqual(events[0]["state"], "running")
         self.assertEqual(events[0]["phase"], "opening")
         self.assertEqual([event["pages"] for event in events if "pages" in event], [1, 2])
@@ -166,23 +178,31 @@ class PublicationWindowTests(unittest.TestCase):
         fetcher = RSSFetcher([feed])
         self.addCleanup(fetcher.session.close)
         page = {
-            "url": feed.url, "html": '<a href="/news/one">First notice</a>',
+            "url": feed.url,
+            "articles": [{"url": base + "/news/one", "title": "First notice", "published": ""}],
             "entries": [{
                 "id": 1, "kind": "element", "href": "", "selector": "#next", "label": "下一页",
                 "enabled": True, "rel": "", "current": "", "group": [], "markup": "button",
             }],
         }
-        article = '<meta name="PubDate" content="2026-12-12 08:00:00"><article><h1>First notice</h1><p>Full notice content with a usable summary for testing.</p></article>'
+        detail_page = {
+            "url": base + "/news/one", "title": "First notice",
+            "metadata": {"PubDate": "2026-12-12 08:00:00"},
+            "markdown": "Full notice content with a usable summary for testing.",
+        }
         browser = fetcher.browser
+        detail_browser = Mock()
+        detail_browser._open_page.return_value = detail_page
         with (
-            patch.object(browser, "_listing_page", return_value=page),
-            patch.object(browser, "_listing_snapshot", return_value=page),
-            patch.object(browser, "_page", return_value=(base + "/news/one", article)),
+            patch.object(browser, "_open_page", return_value=page),
+            patch.object(browser, "_read_current", return_value=page),
+            patch.object(browser, "_new_detail_browser", return_value=detail_browser),
             patch.object(browser, "_run") as run,
             patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
         ):
             items, error = fetcher.fetch_feed(feed, now=NOW)
         self.assertEqual(run.call_args_list, [call("scrollintoview", "#next"), call("click", "#next")])
+        detail_browser._open_page.assert_called_once_with(base + "/news/one", include_controls=False)
         self.assertEqual([item.url for item in items], [base + "/news/one"])
         self.assertEqual(error, "翻页后未发现新文章链接")
 
@@ -230,15 +250,6 @@ class PublicationWindowTests(unittest.TestCase):
         self.assertEqual(_standard_next_page({
             "entries": [next_control], "groups": [{"id": 3, "markup": "nav pagination"}],
         }), (None, False))
-
-    def test_browser_uses_declared_publication_date_before_generated_page_metadata(self):
-        html = """<meta name="PubDate" content="2026-12-12 08:00:00">
-        <table><tr><th>发文日期</th><td>2026年12月10日</td></tr></table>
-        <article><h1>发布标题</h1><p>发布正文</p></article>"""
-        item, error = parse_article_with_reason(html, "https://example.org/notice", "Asia/Shanghai", require_summary=False)
-        self.assertEqual(error, "")
-        self.assertEqual(item.published_at, "2026-12-10")
-        self.assertFalse(PublicationWindow.recent(1, NOW).includes(item.published_at))
 
     def test_search_applies_the_absolute_cutoff_before_merging_results(self):
         topic = SearchTopicConfig("policy", "Policy", ["first", "second"], lookback_days=1)

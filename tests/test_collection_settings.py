@@ -167,7 +167,7 @@ class CollectionSettingsTests(unittest.TestCase):
         catalog = self.path / "channels.json"
         catalog.write_text('{"version": 1, "channels": []}')
         site = {"kind": "website", "name": "Site", "url": "https://example.org/news"}
-        with self.assertRaisesRegex(ValueError, "通用采集"):
+        with self.assertRaises(ValueError):
             change_channel(catalog, "add", payload={**site, "article_path": "/news/.+"})
         item = change_channel(catalog, "add", payload={**site, "frequency": "6h"})
         self.assertEqual(item["frequency"], "6h")

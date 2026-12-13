@@ -1,11 +1,6 @@
 """Website URL restrictions and transient browser error detection."""
 
-import re
-from functools import lru_cache
-from ipaddress import IPv6Address, ip_address, ip_network
 from urllib.parse import urlsplit
-
-from publicsuffixlist import PublicSuffixList
 
 
 CHALLENGE_TITLE_LABELS = (
@@ -18,14 +13,6 @@ TRANSIENT_ERROR_MARKERS = (
     "err_timed_out", "err_name_not_resolved", "err_internet_disconnected",
     "浏览器命令超时",
 )
-DNS_HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
-
-# Keep the special-purpose address rules consistent on supported Python releases.
-_IPV4_PROTOCOL_ASSIGNMENTS = ip_network("192.0.0.0/24")
-_IPV4_PUBLIC_ANYCAST = {ip_address("192.0.0.9"), ip_address("192.0.0.10")}
-_IPV4_TRANSITION = ip_network("192.88.99.0/24")
-_IPV6_UNICAST = ip_network("2000::/3")
-_IPV6_EXCLUDED = (ip_network("2001::/32"), ip_network("2002::/16"), ip_network("3fff::/20"))
 
 
 class BrowserError(ValueError):
@@ -34,26 +21,6 @@ class BrowserError(ValueError):
 
 class RestrictedPage(BrowserError):
     pass
-
-
-def _is_public_address(value):
-    try:
-        address = ip_address(value)
-    except ValueError:
-        return False
-    if isinstance(address, IPv6Address):
-        if address.scope_id is not None:
-            return False
-        if address.ipv4_mapped is not None:
-            address = address.ipv4_mapped
-        elif address not in _IPV6_UNICAST or any(address in block for block in _IPV6_EXCLUDED):
-            return False
-    if address.version == 4:
-        if address in _IPV4_PROTOCOL_ASSIGNMENTS:
-            return address in _IPV4_PUBLIC_ANYCAST
-        if address in _IPV4_TRANSITION:
-            return False
-    return address.is_global and not address.is_multicast and not address.is_reserved
 
 
 def _normalize_host(host: str | None) -> str:
@@ -67,55 +34,6 @@ def _same_site_host(expected: str | None, actual: str | None) -> bool:
     if left == right:
         return True
     return (left == f"www.{right}" and "." in right) or (right == f"www.{left}" and "." in left)
-
-
-def _expand_allowed_hosts(hosts) -> str:
-    expanded = set()
-    for raw in hosts:
-        host = _normalize_host(raw)
-        if not host:
-            continue
-        expanded.add(host)
-        if host.startswith("www.") and host.count(".") >= 2:
-            expanded.add(host.removeprefix("www."))
-        elif "." in host:
-            expanded.add(f"www.{host}")
-    return ",".join(sorted(expanded))
-
-
-@lru_cache(maxsize=1)
-def _public_suffixes():
-    return PublicSuffixList(accept_unknown=False)
-
-
-def _ascii_request_host(host):
-    try:
-        host = _normalize_host(host).encode("idna").decode("ascii")
-    except UnicodeError:
-        return None
-    if DNS_HOST.fullmatch(host):
-        return host
-    try:
-        return str(ip_address(host)) if "%" not in host else None
-    except ValueError:
-        return None
-
-
-def _source_allowed_hosts(host, resource_hosts=()) -> str:
-    """Scope browser requests to the current publisher using the bundled suffix list."""
-    host = _ascii_request_host(host)
-    if not host:
-        raise BrowserError("渠道地址缺少有效域名")
-    allowed = {valid for raw in resource_hosts if (valid := _ascii_request_host(raw))}
-    domain = _public_suffixes().privatesuffix(host) if DNS_HOST.fullmatch(host) else None
-    if domain:
-        # Agent Browser's wildcard also matches the registrable domain itself.
-        allowed.add(f"*.{domain}")
-    else:
-        allowed.add(host)
-        if "." in host and not host.replace(".", "").isdigit():
-            allowed.update(_expand_allowed_hosts((host,)).split(","))
-    return ",".join(sorted(allowed))
 
 
 def _is_transient_error(error: BrowserError) -> bool:
@@ -138,5 +56,23 @@ def _public_address(url: str):
 
 def _on_site(url: str, origin) -> bool:
     target = _public_address(url)
-    return bool(target and target.scheme == "https" and _same_site_host(target.hostname, origin.hostname)
-                and (target.port or 443) == (origin.port or 443))
+    return bool(
+        target
+        and target.scheme in {"https", "http"}
+        and (origin.scheme != "https" or target.scheme == "https")
+        and _same_site_host(target.hostname, origin.hostname)
+        and (target.port or (443 if target.scheme == "https" else 80))
+        == (origin.port or (443 if origin.scheme == "https" else 80))
+    )
+
+
+def canonical_entry_url(url: str) -> str:
+    """Normalize the authority while retaining the publisher's entry route."""
+    parts = _public_address(url) if isinstance(url, str) else None
+    if parts is None or parts.scheme != "https":
+        raise BrowserError("发布列表须使用 HTTPS 地址")
+    host = parts.hostname
+    authority = f"[{host}]" if ":" in host else host
+    if parts.port not in (None, 443):
+        authority += f":{parts.port}"
+    return parts._replace(netloc=authority, path=parts.path or "/").geturl()

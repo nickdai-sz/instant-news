@@ -15,13 +15,16 @@ echo ""
 
 # 获取项目根目录
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$PROJECT_ROOT" || exit 1
+
+BROWSER_RUNTIME="trendradar/crawler/agent_browser/runtime"
 
 echo -e "📍 项目目录: ${BLUE}${PROJECT_ROOT}${NC}"
 echo ""
 
 # 检查 UV 是否已安装
 if ! command -v uv &> /dev/null; then
-    echo -e "${YELLOW}[1/3] 🔧 UV 未安装，正在自动安装...${NC}"
+    echo -e "${YELLOW}[1/4] 🔧 UV 未安装，正在自动安装...${NC}"
     echo "提示: UV 是一个快速的 Python 包管理器，只需安装一次"
     echo ""
     curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -53,19 +56,17 @@ if ! command -v uv &> /dev/null; then
     echo -e "${YELLOW}⚠️  请重新运行此脚本以继续${NC}"
     exit 0
 else
-    echo -e "${GREEN}[1/3] ✅ UV 已安装${NC}"
+    echo -e "${GREEN}[1/4] ✅ UV 已安装${NC}"
     uv --version
 fi
 
 echo ""
-echo "[2/3] 📦 安装项目依赖..."
+echo "[2/4] 📦 安装项目依赖..."
 echo "提示: 这可能需要 1-2 分钟，请耐心等待"
 echo ""
 
 # 创建虚拟环境并安装依赖
-uv sync
-
-if [ $? -ne 0 ]; then
+if ! uv sync --locked; then
     echo ""
     echo -e "${RED}❌ [错误] 依赖安装失败${NC}"
     echo "请检查网络连接后重试"
@@ -73,7 +74,15 @@ if [ $? -ne 0 ]; then
 fi
 
 echo ""
-echo -e "${GREEN}[3/3] ✅ 检查配置文件...${NC}"
+echo "[3/4] 安装 Crawl4AI 和 Chromium..."
+if ! uv sync --project "$BROWSER_RUNTIME" --locked ||
+    ! uv run --project "$BROWSER_RUNTIME" --locked python -m playwright install chromium; then
+    echo -e "${RED}❌ 网页采集环境安装失败，请检查网络连接后重试${NC}"
+    exit 1
+fi
+
+echo ""
+echo -e "${GREEN}[4/4] ✅ 检查配置文件...${NC}"
 echo ""
 
 # 检查配置文件

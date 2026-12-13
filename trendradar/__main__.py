@@ -1169,8 +1169,8 @@ class NewsAnalyzer:
                 timezone=timezone,
                 require_publication_date=True,
                 browser_config=rss_config.get("BROWSER"),
+                ai_config=self.ctx.config.get("AI"),
                 default_max_visits=self.ctx.config.get("COLLECTION_MAX_VISITS", DEFAULT_MAX_VISITS),
-                pagination_ai_config=self.ctx.config.get("AI"),
             )
 
             # 抓取数据
@@ -2133,8 +2133,7 @@ def _export_website(args) -> int:
     from trendradar.core.publication_window import PublicationWindow
     from trendradar.core.visit_budget import VisitLimitReached
     from trendradar.crawler.agent_browser import AgentBrowser, BrowserError
-    from trendradar.crawler.agent_browser.adapter_loader import canonical_entry_url
-    from trendradar.crawler.agent_browser.archive_llm import choose_listing, choose_next
+    from trendradar.crawler.agent_browser.browser_policy import canonical_entry_url
     from trendradar.crawler.source import FeedConfig
 
     def listing_identity(url):
@@ -2150,8 +2149,6 @@ def _export_website(args) -> int:
     hostname = urlsplit(identity).hostname
 
     with redirect_stdout(sys.stderr):
-        from trendradar.ai.client import AIClient
-
         config = load_config()
         rss_config = config["RSS"]
         profile = next((
@@ -2162,40 +2159,18 @@ def _export_website(args) -> int:
 
         timezone = config.get("TIMEZONE", DEFAULT_TIMEZONE)
         settings = rss_config["BROWSER"]
-        ai_config = config.get("AI", {})
-        client = AIClient(ai_config) if ai_config.get("MODEL") else None
-        if client and client.model.startswith("deepseek/") and not client.extra_params.keys() & {"extra_body", "thinking", "reasoning_effort"}:
-            client.extra_params = {**client.extra_params, "extra_body": {"thinking": {"type": "disabled"}}}
-
-        def decide_next(page):
-            return choose_next(client, page)
-
-        def decide_listing(page):
-            return choose_listing(client, page)
-
-        diagnostic_options = (
-            args.article_path, args.listing_selector, args.listing_item_selector,
-            args.listing_date_selector, args.next_page_selector,
-        )
         feed = FeedConfig(
             id=profile.get("id", ""),
             name=profile.get("name") or hostname,
             url=listing_url,
             kind="website",
-            article_path=args.article_path or "",
             article_date_format=args.article_date_format or "",
             article_timezone=args.article_timezone or "",
-            listing_item_selector=args.listing_item_selector or "",
-            listing_date_selector=args.listing_date_selector or "",
             listing_newest_first=args.listing_newest_first is True,
             infer_listing_order=args.listing_newest_first is not False,
-            listing_scope_selector=args.listing_selector or "",
-            next_page_selector=args.next_page_selector or "",
-            automatic_listing=all(option is None for option in diagnostic_options),
+            automatic_listing=True,
+            extract_website_content=True,
         )
-        include_content = args.include_content or args.published_selector is not None or args.content_selector is not None
-        if include_content and client is None:
-            raise ValueError("导出网站正文须配置 AI 模型")
 
         zone = ZoneInfo(timezone)
         now = datetime.now(zone)
@@ -2211,49 +2186,34 @@ def _export_website(args) -> int:
             maximum = config["COLLECTION_MAX_VISITS"]
         budget = VisitBudget(maximum)
         browser = AgentBrowser(
-            binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
+            runtime_python=settings.get("runtime_python", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
-            hosts=(hostname,), default_timezone=timezone,
-            network_policy=settings.get("network_policy", "public"),
-            dns_providers=settings.get("dns_providers"),
-            pagination_decider=decide_next if client else None,
-            listing_decider=decide_listing if client else None,
+            default_timezone=timezone,
+            llm_config=settings.get("llm", {}),
+            ai_config=config.get("AI"),
         )
         with budget.activate():
-            if include_content:
-                from trendradar.crawler.agent_browser.archive import collect_archive
-
-                result = collect_archive(
-                    browser, listing_url, args.days, timezone, client=client, article_path=feed.article_path,
-                    listing_selector=feed.listing_scope_selector or feed.listing_item_selector,
-                    next_selector=feed.next_page_selector, published_selector=args.published_selector or "",
-                    content_selector=args.content_selector or "", article_date_format=feed.article_date_format,
-                    article_timezone=feed.article_timezone, now=now, budget=budget,
-                )
-                result.setdefault("stop_reason", "end_of_listing" if result["listing_exhausted"] else "incomplete")
-            else:
-                try:
-                    try:
-                        articles = browser.fetch(feed, window=window, budget=budget)
-                        problem = browser.listing_error
-                    except (BrowserError, VisitLimitReached) as error:
-                        articles, problem = [], str(error)
-                finally:
-                    browser.close()
-                problem = problem or (budget.limit_message if budget.stopped else None)
-                result = {
-                    "listing_url": listing_url, "timezone": timezone,
-                    "start_date": start_date.isoformat(), "end_date": now.date().isoformat(),
-                    "pages_scanned": browser.listing_pages, "links_found": browser.listing_links,
-                    "listing_exhausted": browser.listing_exhausted,
-                    "stop_reason": browser.listing_stop_reason or ("incomplete" if problem else "end_of_listing"),
-                    "complete": not problem and browser.listing_stop_reason != "window_covered_inferred",
-                    "articles": [
-                        {"title": item.title, "url": item.url, "published_at": item.published_at}
-                        for item in articles
-                    ],
-                    "errors": [{"stage": "listing", "url": listing_url, "reason": problem}] if problem else [],
-                }
+            try:
+                articles = browser.fetch(feed, window=window)
+                problem = browser.listing_error
+            except (BrowserError, VisitLimitReached) as error:
+                articles, problem = [], str(error)
+            finally:
+                browser.close()
+            problem = problem or (budget.limit_message if budget.stopped else None)
+            result = {
+                "listing_url": listing_url, "timezone": timezone,
+                "start_date": start_date.isoformat(), "end_date": now.date().isoformat(),
+                "pages_scanned": browser.listing_pages, "links_found": browser.listing_links,
+                "listing_exhausted": browser.listing_exhausted,
+                "stop_reason": browser.listing_stop_reason or ("incomplete" if problem else "end_of_listing"),
+                "complete": not problem and browser.listing_stop_reason != "window_covered_inferred",
+                "articles": [
+                    {"title": item.title, "url": item.url, "published_at": item.published_at, "content": item.content}
+                    for item in articles
+                ],
+                "errors": [{"stage": "listing", "url": listing_url, "reason": problem}] if problem else [],
+            }
         result["visit_stats"] = budget.summary()
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return int(not result["complete"])
@@ -2289,18 +2249,11 @@ def main():
     collect.add_argument("--collect-website", metavar="HTTPS_URL", help="逐页采集指定网站的发布列表并输出 JSON")
     parser.add_argument("--days", type=int, metavar="N", help="网站采集的自然日数，包含今天")
     parser.add_argument("--max-visits", type=int, metavar="N", help="本次网站导出的访问上限")
-    parser.add_argument("--article-path", metavar="REGEX", help="网站采集的文章路径正则")
-    parser.add_argument("--listing-selector", metavar="CSS", help="网站采集的列表区域 CSS 选择器")
-    parser.add_argument("--listing-item-selector", metavar="CSS", help="网站列表中单条文章的 CSS 选择器")
-    parser.add_argument("--listing-date-selector", metavar="CSS", help="单条文章公开发布时间的 CSS 选择器")
     parser.add_argument(
         "--listing-newest-first", action=argparse.BooleanOptionalAction, default=None,
         help="声明列表按发布时间降序排列；使用 --no-listing-newest-first 可关闭自动推断降序",
     )
-    parser.add_argument("--next-page-selector", metavar="CSS", help="网站采集的下一页按钮 CSS 选择器")
-    parser.add_argument("--include-content", action="store_true", help="使用 AI 导出文章正文及可选作者和附件")
-    parser.add_argument("--published-selector", metavar="CSS", help="正文导出的详情页发布时间 CSS 选择器")
-    parser.add_argument("--content-selector", metavar="CSS", help="正文导出的详情页正文 CSS 选择器")
+    parser.add_argument("--include-content", action="store_true", help="兼容选项，网站导出默认包含可提取的正文")
     parser.add_argument("--article-date-format", metavar="FORMAT", help="站点自定义发布时间格式")
     parser.add_argument("--article-timezone", metavar="ZONE", help="站点未标注偏移时使用的时区")
 
@@ -2315,9 +2268,8 @@ def main():
         except (OSError, ValueError, KeyError) as error:
             parser.exit(1, f"网站采集失败：{error}\n")
     if args.include_content or any(option is not None for option in (
-        args.days, args.max_visits, args.article_path, args.listing_selector, args.next_page_selector,
-        args.listing_item_selector, args.listing_date_selector, args.listing_newest_first,
-        args.published_selector, args.content_selector, args.article_date_format, args.article_timezone,
+        args.days, args.max_visits, args.listing_newest_first,
+        args.article_date_format, args.article_timezone,
     )):
         parser.error("网站采集选项须与 --collect-website 一起使用")
     manual = args.collect_now or args.collect_channel or args.collect_topic

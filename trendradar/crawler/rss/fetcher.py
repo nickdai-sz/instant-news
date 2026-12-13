@@ -8,7 +8,7 @@ RSS 抓取器
 import time
 import random
 import re
-from datetime import date, datetime
+from datetime import datetime
 from typing import List, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -39,9 +39,8 @@ class RSSFetcher:
         default_max_age_days: int = 3,
         require_publication_date: bool = False,
         browser_config: Optional[Dict] = None,
-        skip_before_date: Optional[date] = None,
+        ai_config: Optional[Dict] = None,
         default_max_visits: int = DEFAULT_MAX_VISITS,
-        pagination_ai_config: Optional[Dict] = None,
     ):
         """
         初始化抓取器
@@ -77,35 +76,13 @@ class RSSFetcher:
         from ..agent_browser import AgentBrowser
 
         browser_config = browser_config or {}
-        browser_hosts = [host for feed in browser_feeds if (host := urlsplit(feed.url).hostname)]
-        resource_hosts = tuple(dict.fromkeys(host for feed in browser_feeds for host in feed.browser_resource_hosts))
-        pagination_decider = None
-        listing_decider = None
-        if pagination_ai_config and pagination_ai_config.get("MODEL"):
-            from trendradar.ai.client import AIClient
-            from ..agent_browser.archive_llm import choose_listing, choose_next
-
-            client = AIClient(pagination_ai_config)
-
-            def pagination_decider(page):
-                return choose_next(client, page)
-
-            def listing_decider(page):
-                return choose_listing(client, page)
-
         self.browser = AgentBrowser(
-            binary=browser_config.get("binary", "agent-browser"),
-            executable=browser_config.get("executable", ""),
+            runtime_python=browser_config.get("runtime_python", ""),
+            llm_config=browser_config.get("llm"),
+            ai_config=ai_config,
             timeout=browser_config.get("timeout", 12),
             interval=browser_config.get("interval", 2),
-            hosts=browser_hosts,
-            resource_hosts=resource_hosts,
-            network_policy=browser_config.get("network_policy", "public"),
-            dns_providers=browser_config.get("dns_providers"),
             default_timezone=self.timezone,
-            skip_before_date=skip_before_date,
-            pagination_decider=pagination_decider,
-            listing_decider=listing_decider,
         )
 
     def _create_session(self) -> requests.Session:
@@ -146,7 +123,7 @@ class RSSFetcher:
             window = PublicationWindow.recent(feed.lookback_days, now) if feed.lookback_days is not None else None
             with budget.activate():
                 if feed.uses_browser:
-                    parsed_items = self.browser.fetch(feed, window=window, budget=budget)
+                    parsed_items = self.browser.fetch(feed, window=window)
                 else:
                     parsed_items = self._fetch_rss(feed)
                     if window:
@@ -267,7 +244,7 @@ class RSSFetcher:
         )
 
     @classmethod
-    def from_config(cls, config: Dict) -> "RSSFetcher":
+    def from_config(cls, config: Dict, *, ai_config: Optional[Dict] = None) -> "RSSFetcher":
         """
         从配置字典创建抓取器
 
@@ -328,5 +305,6 @@ class RSSFetcher:
             default_max_age_days=default_max_age_days,
             require_publication_date=config.get("daily_admission", False),
             browser_config=config.get("browser"),
+            ai_config=ai_config,
             default_max_visits=config.get("default_max_visits", DEFAULT_MAX_VISITS),
         )

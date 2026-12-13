@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from trendradar.crawler.agent_browser.website import parse_article
+from trendradar.crawler.agent_browser.extraction import extract_detail_article
+from trendradar.crawler.source import FeedConfig
 from trendradar.crawler.rss.parser import RSSParser
 from trendradar.storage.base import RSSData, RSSItem, SearchData, SearchItem
 from trendradar.storage.local import LocalStorageBackend
@@ -11,21 +12,17 @@ from webhook_receiver.__main__ import Inbox
 
 
 class ArticlePushTests(unittest.TestCase):
-    def test_website_keeps_article_body_outside_paragraph_tags(self):
-        page = """
-            <meta name="pubdate" content="2026-12-12">
-            <article>
-                <h1>电网运行简报</h1>
-                <div>作者：编辑部</div>
-                <p>这是发布方提供的第一段足够长的电网运行说明。</p>
-                <div>详情第二段<br>详情第三段</div>
-                <footer>网站版权声明</footer>
-            </article>
-        """
-        item = parse_article(page, "https://example.org/news/1234")
+    def test_website_extracts_article_body_and_metadata_from_crawl4ai_result(self):
+        page = {
+            "url": "https://example.org/news/1234",
+            "title": "电网运行简报",
+            "metadata": {"pubdate": "2026-12-12", "author": "编辑部"},
+            "markdown": "这是发布方提供的第一段足够长的电网运行说明。\n\n详情第二段\n\n详情第三段",
+        }
+        feed = FeedConfig("site", "Site", "https://example.org/news/", kind="website", extract_website_content=True)
+        item = extract_detail_article(page, page["url"], feed, "Asia/Shanghai")
         self.assertEqual(item.author, "编辑部")
         self.assertIn("详情第二段\n\n详情第三段", item.content)
-        self.assertNotIn("网站版权声明", item.content)
         self.assertNotIn("详情第三段", item.summary)
 
     def test_rss_preserves_full_content_but_does_not_assume_summary_is_full_text(self):

@@ -10,6 +10,7 @@ REM Fix: Use script location instead of current working directory
 set "PROJECT_ROOT=%~dp0"
 REM Remove trailing backslash
 if "%PROJECT_ROOT:~-1%"=="\" set "PROJECT_ROOT=%PROJECT_ROOT:~0,-1%"
+set "BROWSER_RUNTIME=trendradar\crawler\agent_browser\runtime"
 
 echo Project Directory: %PROJECT_ROOT%
 echo:
@@ -23,7 +24,7 @@ if %errorlevel% neq 0 (
 )
 
 REM Validate project structure
-echo [0/4] Validating project structure...
+echo [0/5] Validating project structure...
 if not exist "pyproject.toml" (
     echo [ERROR] pyproject.toml not found in: %PROJECT_ROOT%
     echo:
@@ -41,10 +42,10 @@ echo [OK] pyproject.toml found
 echo:
 
 REM Check Python
-echo [1/4] Checking Python...
+echo [1/5] Checking Python...
 python --version >nul 2>&1
 if %errorlevel% neq 0 (
-    echo [ERROR] Python not detected. Please install Python 3.10+
+    echo [ERROR] Python not detected. Please install Python 3.12+
     echo Download: https://www.python.org/downloads/
     pause
     exit /b 1
@@ -53,7 +54,7 @@ for /f "tokens=*" %%i in ('python --version') do echo [OK] %%i
 echo:
 
 REM Check UV
-echo [2/4] Checking UV...
+echo [2/5] Checking UV...
 where uv >nul 2>&1
 if %errorlevel% neq 0 (
     echo UV not installed, installing automatically...
@@ -104,20 +105,20 @@ if %errorlevel% neq 0 (
 )
 echo:
 
-echo [3/4] Installing dependencies...
+echo [3/5] Installing dependencies...
 echo Working directory: %PROJECT_ROOT%
 echo:
 
 REM Ensure we're in the project directory
 cd /d "%PROJECT_ROOT%"
-uv sync
+uv sync --locked
 if %errorlevel% neq 0 (
     echo:
     echo [ERROR] Dependency installation failed
     echo:
     echo Troubleshooting steps:
     echo   1. Check your internet connection
-    echo   2. Verify Python version ^>= 3.10: python --version
+    echo   2. Verify Python version ^>= 3.12: python --version
     echo   3. Try with verbose output: uv sync --verbose
     echo   4. Check if pyproject.toml is valid
     echo:
@@ -130,7 +131,16 @@ echo:
 echo [OK] Dependencies installed successfully
 echo:
 
-echo [4/4] Checking configuration file...
+echo [4/5] Installing Crawl4AI and Chromium...
+uv sync --project "%BROWSER_RUNTIME%" --locked && uv run --project "%BROWSER_RUNTIME%" --locked python -m playwright install chromium
+if errorlevel 1 (
+    echo [ERROR] Browser setup failed. Check your connection and run this script again.
+    pause
+    exit /b 1
+)
+echo:
+
+echo [5/5] Checking configuration file...
 if not exist "config\config.yaml" (
     echo [WARNING] config\config.yaml not found
     if exist "config\config.example.yaml" (

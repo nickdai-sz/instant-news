@@ -16,12 +16,7 @@ from trendradar.utils.config_file import replace_config_text
 CHANNEL_KINDS = {"hotlist", "rss", "website", "dataset"}
 PUBLIC_FIELDS = ("id", "name", "kind", "category", "homepage", "enabled")
 EDITABLE_KINDS = {"rss", "website"}
-WEBSITE_SELECTOR_FIELDS = {"listing_item_selector", "listing_date_selector", "listing_scope_selector", "next_page_selector"}
-WEBSITE_HOST_FIELDS = {"browser_resource_hosts", "listing_document_hosts"}
-WEBSITE_FIELDS = {
-    "article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body",
-    "listing_newest_first",
-} | WEBSITE_SELECTOR_FIELDS | WEBSITE_HOST_FIELDS
+WEBSITE_FIELDS = {"article_timezone", "article_date_format", "listing_newest_first"}
 CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits", "frequency", "lookback_days"}
 _WRITE_LOCK = Lock()
 
@@ -73,35 +68,10 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         if kind == "dataset" and channel.get("enabled", True):
             raise ValueError(f"结构化数据源尚未配置适配器：{channel_id}")
         if kind == "website":
-            if any(not isinstance(channel.get(field, ""), str) for field in WEBSITE_SELECTOR_FIELDS):
-                raise ValueError(f"网页渠道的列表选择器须为字符串：{channel_id}")
-            for field in WEBSITE_HOST_FIELDS & channel.keys():
-                hosts = channel[field]
-                if not isinstance(hosts, list) or any(
-                    not isinstance(host, str) or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host, re.I | re.ASCII)
-                    for host in hosts
-                ):
-                    raise ValueError(f"网页渠道的 {field} 须填写有效域名列表：{channel_id}")
-            if channel.get("listing_document_hosts"):
-                if not channel.get("listing_item_selector") or not channel.get("listing_date_selector"):
-                    raise ValueError(f"网页渠道的披露文件须配置列表行与披露日期选择器：{channel_id}")
             if not isinstance(channel.get("listing_newest_first", False), bool):
                 raise ValueError(f"网页渠道的列表排序须为 true 或 false：{channel_id}")
-            path_pattern = channel.get("article_path", "")
-            if not isinstance(path_pattern, str) or (path_pattern and not path_pattern.startswith("/")):
-                raise ValueError(f"文章路径规则须以 / 开头：{channel_id}")
-            if not isinstance(channel.get("article_date_format", ""), str) or not isinstance(channel.get("summary_from_body", False), bool):
-                raise ValueError(f"网页渠道日期或摘要规则无效：{channel_id}")
-            if label_pattern := channel.get("listing_title_pattern"):
-                if not isinstance(label_pattern, str):
-                    raise ValueError(f"网页渠道标题筛选规则无效：{channel_id}")
-            try:
-                if path_pattern:
-                    re.compile(path_pattern)
-                if label_pattern:
-                    re.compile(label_pattern)
-            except re.error as error:
-                raise ValueError(f"网页渠道筛选正则无效：{channel_id}") from error
+            if not isinstance(channel.get("article_date_format", ""), str):
+                raise ValueError(f"网页渠道日期格式无效：{channel_id}")
             if zone := channel.get("article_timezone"):
                 if not isinstance(zone, str):
                     raise ValueError(f"网页渠道时区无效：{channel_id}")

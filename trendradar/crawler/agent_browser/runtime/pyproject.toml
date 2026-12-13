@@ -1,0 +1,8 @@
+[project]
+name = "trendradar-crawl4ai-runtime"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["crawl4ai==0.9.6"]
+
+[tool.uv]
+package = false

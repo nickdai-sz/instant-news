@@ -125,6 +125,12 @@ jobs:
         if: success()
         run: uv sync --frozen --no-dev
 
+      - name: Install website crawler
+        if: success()
+        run: |
+          uv sync --project trendradar/crawler/agent_browser/runtime --locked --no-dev
+          uv run --project trendradar/crawler/agent_browser/runtime --locked --no-dev python -m playwright install --with-deps chromium
+
       - name: Verify required files
         if: success()
         run: |

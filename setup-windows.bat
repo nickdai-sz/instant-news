@@ -11,6 +11,7 @@ REM 修复：使用脚本所在目录，而不是当前工作目录
 set "PROJECT_ROOT=%~dp0"
 REM 移除末尾的反斜杠
 if "%PROJECT_ROOT:~-1%"=="\" set "PROJECT_ROOT=%PROJECT_ROOT:~0,-1%"
+set "BROWSER_RUNTIME=trendradar\crawler\agent_browser\runtime"
 
 echo 📍 项目目录: %PROJECT_ROOT%
 echo.
@@ -24,7 +25,7 @@ if %errorlevel% neq 0 (
 )
 
 REM 验证项目结构
-echo [0/4] 🔍 验证项目结构...
+echo [0/5] 🔍 验证项目结构...
 if not exist "pyproject.toml" (
     echo ❌ 未找到 pyproject.toml 文件: %PROJECT_ROOT%
     echo.
@@ -42,10 +43,10 @@ echo ✅ pyproject.toml 已找到
 echo.
 
 REM 检查 Python
-echo [1/4] 🐍 检查 Python...
+echo [1/5] 🐍 检查 Python...
 python --version >nul 2>&1
 if %errorlevel% neq 0 (
-    echo ❌ 未检测到 Python，请先安装 Python 3.10+
+    echo ❌ 未检测到 Python，请先安装 Python 3.12+
     echo 下载地址: https://www.python.org/downloads/
     pause
     exit /b 1
@@ -54,7 +55,7 @@ for /f "tokens=*" %%i in ('python --version') do echo ✅ %%i
 echo.
 
 REM 检查 UV
-echo [2/4] 🔧 检查 UV...
+echo [2/5] 🔧 检查 UV...
 where uv >nul 2>&1
 if %errorlevel% neq 0 (
     echo UV 未安装，正在自动安装...
@@ -105,20 +106,20 @@ if %errorlevel% neq 0 (
 )
 echo.
 
-echo [3/4] 📦 安装项目依赖...
+echo [3/5] 📦 安装项目依赖...
 echo 工作目录: %PROJECT_ROOT%
 echo.
 
 REM 确保在项目目录下执行
 cd /d "%PROJECT_ROOT%"
-uv sync
+uv sync --locked
 if %errorlevel% neq 0 (
     echo.
     echo ❌ 依赖安装失败
     echo.
     echo 可能的原因:
     echo   1. 网络连接问题
-    echo   2. Python 版本不兼容（需要 ^>= 3.10）
+    echo   2. Python 版本不兼容（需要 ^>= 3.12）
     echo   3. pyproject.toml 文件格式错误
     echo.
     echo 故障排查:
@@ -135,7 +136,16 @@ echo.
 echo ✅ 依赖安装成功
 echo.
 
-echo [4/4] ⚙️  检查配置文件...
+echo [4/5] 安装 Crawl4AI 和 Chromium...
+uv sync --project "%BROWSER_RUNTIME%" --locked && uv run --project "%BROWSER_RUNTIME%" --locked python -m playwright install chromium
+if errorlevel 1 (
+    echo ❌ 网页采集环境安装失败，请检查网络连接后重试
+    pause
+    exit /b 1
+)
+echo.
+
+echo [5/5] ⚙️  检查配置文件...
 if not exist "config\config.yaml" (
     echo ⚠️  配置文件不存在: config\config.yaml
     if exist "config\config.example.yaml" (

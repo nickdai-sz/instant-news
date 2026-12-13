@@ -1,2 +1,3 @@
 /output/webhook/
 /output/collection/
+/trendradar/crawler/agent_browser/**/__pycache__/

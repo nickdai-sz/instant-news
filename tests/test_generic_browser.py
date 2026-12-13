@@ -1,11 +1,8 @@
-import json
 import unittest
-from subprocess import CompletedProcess
 from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 
 from trendradar.crawler.agent_browser import AgentBrowser, BrowserError, RestrictedPage
-from trendradar.crawler.agent_browser.browser_policy import _source_allowed_hosts
 from trendradar.crawler.agent_browser.pagination import _advance, pagination_end_confirmed, resolve_next_page
 
 
@@ -13,105 +10,44 @@ def control(label, *, group=(1,), current="", enabled=True, rel=""):
     return {
         "id": 1, "kind": "element", "href": "", "selector": "#button",
         "label": label, "group": group, "current": current, "enabled": enabled,
-        "rel": rel, "markup": "button", "selected": False,
+        "rel": rel, "markup": "button",
     }
 
 
 class GenericBrowserTests(unittest.TestCase):
-    def test_resource_scope_respects_public_and_shared_hosting_suffixes(self):
-        self.assertEqual(_source_allowed_hosts("www.publisher.co.uk"), "*.publisher.co.uk")
-        self.assertEqual(_source_allowed_hosts("www.project.github.io"), "*.project.github.io")
-        self.assertNotIn("*", _source_allowed_hosts("github.io"))
-        self.assertNotIn("*", _source_allowed_hosts("127.0.0.1"))
-        self.assertEqual(
-            _source_allowed_hosts("www.publisher.co.uk", ("cdn.example.net", "bad.example,other.example")),
-            "*.publisher.co.uk,cdn.example.net",
-        )
-        with self.assertRaises(BrowserError):
-            _source_allowed_hosts("www.publisher.co.uk,another.org")
-
-    def test_changing_publisher_restarts_only_its_browser_session(self):
-        browser = AgentBrowser(
-            "browser", hosts=("www.publisher.co.uk", "www.other.org"), interval=0, network_policy="site_only",
-        )
-
-        def run_command(arguments, **kwargs):
-            data = {"url": arguments[-1]} if arguments[-2] == "open" else {}
-            return CompletedProcess(arguments, 0, json.dumps({"success": True, "data": data}))
-
-        with (
-            patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=run_command) as run,
-            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy") as proxy,
-        ):
-            try:
-                browser._navigate("https://www.publisher.co.uk/releases")
-                first_session = browser.session
-                browser._navigate("https://www.other.org/publications")
-                self.assertNotEqual(browser.session, first_session)
-                self.assertEqual(set(browser.last_navigation), {"www.publisher.co.uk", "www.other.org"})
-                commands = [record.args[0] for record in run.call_args_list]
-                self.assertEqual([command[command.index("--allowed-domains") + 1] for command in commands], [
-                    "*.publisher.co.uk", "*.publisher.co.uk", "*.other.org",
-                ])
-                self.assertEqual(commands[1][-1], "close")
-                self.assertEqual(proxy.call_count, 2)
-                proxy.return_value.close.assert_called_once()
-            finally:
-                browser.close()
-            self.assertEqual(proxy.return_value.close.call_count, 2)
-
-    def test_public_policy_routes_chromium_through_the_proxy_without_a_domain_filter(self):
-        browser = AgentBrowser(
-            "browser", interval=0, hosts=("publisher.example",),
-            dns_providers=[{"endpoint": "https://dns.example.org/resolve", "bootstrap_ips": ["223.5.5.5"]}],
-        )
+    def test_open_page_starts_crawl4ai_session_directly(self):
+        browser = AgentBrowser(interval=0)
         url = "https://publisher.example/news"
-        opened = json.dumps({"success": True, "data": {"url": url}})
-        with (
-            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy") as proxy,
-            patch("trendradar.crawler.agent_browser.browser.subprocess.run") as run,
-        ):
-            proxy.return_value.url = "http://127.0.0.1:34217"
-            run.return_value = CompletedProcess([], 0, opened)
+        with patch("trendradar.crawler.agent_browser.browser.Crawl4AISession") as session:
+            session.return_value.run.return_value = {"url": url, "status": 200, "title": "News", "markdown": "Body"}
             try:
-                self.assertEqual(browser._navigate(url), url)
-                command = run.call_args.args[0]
-                self.assertNotIn("--allowed-domains", command)
-                self.assertEqual(command[command.index("--proxy") + 1], proxy.return_value.url)
-                self.assertEqual(command[command.index("--proxy-bypass") + 1], "<-loopback>")
-                self.assertEqual(browser.dns_providers[0].endpoint, "https://dns.example.org/resolve")
-                self.assertEqual(browser._new_detail_browser(urlsplit(url)).dns_providers, browser.dns_providers)
-                proxy.assert_called_once_with(timeout=12, dns_providers=browser.dns_providers)
-                flags = command[command.index("--args") + 1].split(",")
-                self.assertIn("--disable-quic", flags)
-                self.assertIn("--force-webrtc-ip-handling-policy=disable_non_proxied_udp", flags)
+                page = browser._open_page(url, include_controls=True)
+                self.assertEqual(page["url"], url)
+                session.assert_called_once_with(timeout=12)
+                session.return_value.run.assert_called_once_with("open", url, True)
             finally:
                 browser.close()
-            proxy.return_value.close.assert_called_once()
+            session.return_value.run.assert_called_with("close")
 
-    def test_proxy_start_failure_cannot_start_a_direct_browser(self):
-        browser = AgentBrowser("browser", interval=0)
-        with (
-            patch("trendradar.crawler.agent_browser.browser.PublicNetworkProxy", side_effect=OSError),
-            patch("trendradar.crawler.agent_browser.browser.subprocess.run") as run,
-        ):
-            try:
-                with self.assertRaisesRegex(BrowserError, "公网代理"):
-                    browser._navigate("https://publisher.example/news")
-            finally:
-                browser.close()
-            run.assert_not_called()
-
-    def test_allowed_resource_domain_is_not_a_valid_navigation_target(self):
-        browser = AgentBrowser("browser", hosts=("www.publisher.co.uk",), interval=0)
+    def test_off_site_redirect_raises_restricted_page(self):
+        browser = AgentBrowser(interval=0)
         for url in ("https://static.publisher.co.uk/paper", "https://www.publisher.co.uk:8443/paper"):
-            with self.subTest(url=url), patch.object(browser, "_run", return_value={"url": url}):
+            with self.subTest(url=url), patch.object(browser, "_run", return_value={"url": url, "status": 200}):
                 try:
                     with self.assertRaises(RestrictedPage):
-                        browser._navigate("https://www.publisher.co.uk/releases")
-                    self.assertEqual(browser._allowed_domains, "*.publisher.co.uk")
+                        browser._open_page("https://www.publisher.co.uk/releases")
                 finally:
                     browser.close()
+
+    def test_challenge_or_403_raises_restricted_page(self):
+        browser = AgentBrowser(interval=0)
+        for payload in (
+            {"url": "https://publisher.example/news", "status": 403, "title": "Forbidden"},
+            {"url": "https://publisher.example/news", "status": 200, "title": "Just a moment..."},
+        ):
+            with self.subTest(payload=payload), patch.object(browser, "_run", return_value=payload):
+                with self.assertRaises(RestrictedPage):
+                    browser._open_page("https://publisher.example/news")
 
     def test_discovered_pagination_button_is_scrolled_into_view(self):
         browser = Mock()
@@ -120,6 +56,7 @@ class GenericBrowserTests(unittest.TestCase):
         self.assertEqual(browser._run.call_args_list, [
             call("scrollintoview", "#button"), call("click", "#button"),
         ])
+        browser._read_current.assert_called_once_with(origin.hostname, include_controls=True)
 
     def test_unlabelled_next_arrow_is_used_within_the_same_pager(self):
         marker = control("15", current="page")
@@ -148,8 +85,18 @@ class GenericBrowserTests(unittest.TestCase):
         self.assertIsNone(resolve_next_page(final_page, decider=decider))
         decider.assert_not_called()
 
-        # A JS-only next arrow can look clickable despite a declared last page.
         final_page["entries"].append({**control("下一页"), "id": 2, "href": "javascript:;"})
         self.assertTrue(pagination_end_confirmed(final_page))
         final_page["entries"].append({**control("4"), "id": 3})
         self.assertFalse(pagination_end_confirmed(final_page))
+
+    def test_non_standard_pagination_falls_back_to_llm_decider(self):
+        custom_next = {**control("更多公告", group=(9,)), "id": 7, "markup": "a fy-btn"}
+        page = {
+            "url": "https://publisher.example/releases",
+            "entries": [custom_next],
+            "groups": [{"id": 9, "markup": "div fy-bar", "text": "更多公告"}],
+        }
+        decider = Mock(return_value={"control": 7})
+        self.assertEqual(resolve_next_page(page, decider=decider), (custom_next,))
+        decider.assert_called_once_with(page)

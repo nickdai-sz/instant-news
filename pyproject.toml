@@ -14,7 +14,6 @@ dependencies = [
     "litellm==1.82.6",
     "json-repair==0.58.6",
     "tenacity==8.5.0",
-    "publicsuffixlist==1.1.2.20261212",
 ]
 
 [project.scripts]
