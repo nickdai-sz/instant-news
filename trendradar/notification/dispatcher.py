@@ -550,10 +550,12 @@ class NotificationDispatcher:
     ) -> tuple:
         """根据 display_regions 过滤各区域数据，返回 (report_data, rss_items, rss_new_items, ai_analysis, standalone_data)"""
         display_regions = display_regions or {}
+        if report_data.get("website_items") and not display_regions.get("WEBSITE", True):
+            report_data = {k: v for k, v in report_data.items() if k != "website_items"}
         if not display_regions.get("HOTLIST", True):
             preserved_meta = {
                 k: v for k, v in report_data.items()
-                if k.startswith(("rss_", "search_"))
+                if k.startswith(("rss_", "search_", "website_"))
             }
             report_data = {
                 "stats": [],

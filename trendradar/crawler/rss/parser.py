@@ -8,10 +8,11 @@ RSS 解析器
 import re
 import html
 import json
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Optional, Dict, Any
 from email.utils import parsedate_to_datetime
+
+from ..article import ParsedArticle as ParsedRSSItem, clean_text
 
 try:
     import feedparser
@@ -19,18 +20,6 @@ try:
 except ImportError:
     HAS_FEEDPARSER = False
     feedparser = None
-
-
-@dataclass
-class ParsedRSSItem:
-    """解析后的 RSS 条目"""
-    title: str
-    url: str
-    published_at: Optional[str] = None
-    summary: Optional[str] = None
-    author: Optional[str] = None
-    guid: Optional[str] = None
-    content: str = ""
 
 
 class RSSParser:
@@ -278,22 +267,7 @@ class RSSParser:
             value = html.unescape(re.sub(r"<[^>]+>", "", value))
         return "\n".join(line for raw in value.splitlines() if (line := " ".join(raw.split())))
 
-    @staticmethod
-    def _clean_text(text: str) -> str:
-        """清理文本"""
-        if not isinstance(text, str) or not text:
-            return ""
-
-        # 解码 HTML 实体
-        text = html.unescape(text)
-
-        # 移除 HTML 标签
-        text = re.sub(r'<[^>]+>', '', text)
-
-        # 移除多余空白
-        text = re.sub(r'\s+', ' ', text)
-
-        return text.strip()
+    _clean_text = staticmethod(clean_text)
 
     def _parse_date(self, entry: Any) -> Optional[str]:
         """解析发布日期"""

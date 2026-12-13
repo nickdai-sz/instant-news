@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Callable
 
 from trendradar.report.helpers import html_escape, calculate_rank_trend
+from trendradar.report.website import with_website_region
 from trendradar.utils.time import convert_time_for_display
 from trendradar.ai.formatter import render_ai_analysis_html_rich
 
@@ -97,6 +98,9 @@ def render_html_content(
     default_region_order = ["hotlist", "rss", "web_search", "new_items", "standalone", "ai_analysis"]
     if region_order is None:
         region_order = default_region_order
+    website_items = report_data.get("website_items") or []
+    if website_items:
+        region_order = with_website_region(region_order)
 
     html = """
     <!DOCTYPE html>
@@ -4659,6 +4663,7 @@ def render_html_content(
     # 生成 RSS 统计和新增 HTML
     rss_stats_html = render_rss_stats_html(rss_items, "RSS 订阅更新") if rss_items else ""
     rss_new_html = render_rss_stats_html(rss_new_items, "RSS 新增更新") if rss_new_items else ""
+    website_html = render_rss_stats_html(website_items, "网页采集")
 
     # 生成联网搜索统计和新增 HTML
     search_stats_html = render_search_stats_html(search_items, "联网搜索", enable_tabs=True) if search_items else ""
@@ -4674,6 +4679,7 @@ def render_html_content(
     region_contents = {
         "hotlist": stats_html,
         "rss": rss_stats_html,
+        "website": website_html,
         "web_search": search_stats_html,
         "new_items": (new_titles_html, rss_new_html, search_new_html),  # 元组，分别处理
         "standalone": standalone_html,
@@ -4696,6 +4702,7 @@ def render_html_content(
     region_nav_meta = {
         "hotlist": ("热榜", hot_news_count),
         "rss": ("RSS", rss_render_count),
+        "website": ("网页采集", sum(group["count"] for group in website_items)),
         "web_search": ("联网搜索", search_render_count),
         "new_items": ("新增", new_render_count),
         "standalone": ("独立展示", standalone_render_count),

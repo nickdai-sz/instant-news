@@ -67,7 +67,7 @@ class VisitBudgetTests(unittest.TestCase):
                 data = {}
             return CompletedProcess(argv, 0, stdout=json.dumps({"success": True, "data": data}))
 
-        with patch("trendradar.crawler.rss.browser.subprocess.run", side_effect=execute):
+        with patch("trendradar.crawler.agent_browser.browser.subprocess.run", side_effect=execute):
             result = RSSFetcher([feed], browser_config={"interval": 0}).fetch_all()
 
         self.assertEqual(opened, [feed.url, feed.url + "1"])

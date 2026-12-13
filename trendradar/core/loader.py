@@ -369,7 +369,7 @@ def _load_display_config(config_data: Dict) -> Dict:
     region_order = display.get("region_order", default_region_order)
 
     # 验证 region_order 中的值是否合法
-    valid_regions = {"hotlist", "rss", "web_search", "new_items", "standalone", "ai_analysis"}
+    valid_regions = {"hotlist", "rss", "website", "web_search", "new_items", "standalone", "ai_analysis"}
     region_order = [r for r in region_order if r in valid_regions]
 
     # 如果过滤后为空，使用默认顺序
@@ -394,6 +394,7 @@ def _load_display_config(config_data: Dict) -> Dict:
             "HOTLIST": regions.get("hotlist", True),
             "NEW_ITEMS": regions.get("new_items", True),
             "RSS": regions.get("rss", True),
+            "WEBSITE": regions.get("website", True),
             "WEB_SEARCH": regions.get("web_search", True),
             "STANDALONE": regions.get("standalone", False),
             "AI_ANALYSIS": regions.get("ai_analysis", True),

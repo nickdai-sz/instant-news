@@ -9,6 +9,7 @@ AI 筛选流水线
 from typing import Any, Callable, Dict, List, Optional
 
 from trendradar.ai.filter import AIFilter, AIFilterResult
+from trendradar.crawler.source import website_channel_ids
 from trendradar.utils.time import (
     DEFAULT_TIMEZONE,
     convert_time_for_display,
@@ -37,6 +38,7 @@ class AIFilterPipeline:
         rss_config = config.get("RSS", {})
         self._rss_enabled = rss_config.get("ENABLED", False)
         self._rss_feeds = rss_config.get("FEEDS", [])
+        self._website_ids = website_channel_ids(self._rss_feeds)
 
         freshness_config = rss_config.get("FRESHNESS_FILTER", {})
         self._freshness_enabled = freshness_config.get("ENABLED", True)
@@ -284,7 +286,10 @@ class AIFilterPipeline:
         analyzed_rss = set()
 
         if self._rss_enabled:
-            all_rss = self.storage.get_all_rss_ids()
+            all_rss = [
+                item for item in self.storage.get_all_rss_ids()
+                if item.get("source_id") not in self._website_ids
+            ]
 
             fresh_rss = []
             for n in all_rss:
@@ -413,6 +418,8 @@ class AIFilterPipeline:
         seen_titles: Dict[str, set] = {}
 
         for r in raw_results:
+            if r.get("source_type") == "rss" and r.get("source_id") in self._website_ids:
+                continue
             tag_name = r["tag"]
             if tag_name not in tag_groups:
                 raw_priority = r.get("tag_priority", tag_priority_map.get(tag_name, 9999))

@@ -17,11 +17,12 @@ CHANNEL_KINDS = {"hotlist", "rss", "website", "dataset"}
 PUBLIC_FIELDS = ("id", "name", "kind", "category", "homepage", "enabled")
 EDITABLE_KINDS = {"rss", "website"}
 WEBSITE_SELECTOR_FIELDS = {"listing_item_selector", "listing_date_selector", "listing_scope_selector", "next_page_selector"}
+WEBSITE_HOST_FIELDS = {"browser_resource_hosts", "listing_document_hosts"}
 WEBSITE_FIELDS = {
     "article_path", "article_timezone", "listing_title_pattern", "article_date_format", "summary_from_body",
     "listing_newest_first",
-} | WEBSITE_SELECTOR_FIELDS
-CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits", "frequency", "lookback_days"} | WEBSITE_FIELDS
+} | WEBSITE_SELECTOR_FIELDS | WEBSITE_HOST_FIELDS
+CREATE_FIELDS = set(PUBLIC_FIELDS) | {"url", "max_items", "max_age_days", "max_visits", "frequency", "lookback_days"}
 _WRITE_LOCK = Lock()
 
 
@@ -74,6 +75,16 @@ def _validate_catalog(catalog: dict) -> list[dict]:
         if kind == "website":
             if any(not isinstance(channel.get(field, ""), str) for field in WEBSITE_SELECTOR_FIELDS):
                 raise ValueError(f"网页渠道的列表选择器须为字符串：{channel_id}")
+            for field in WEBSITE_HOST_FIELDS & channel.keys():
+                hosts = channel[field]
+                if not isinstance(hosts, list) or any(
+                    not isinstance(host, str) or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host, re.I | re.ASCII)
+                    for host in hosts
+                ):
+                    raise ValueError(f"网页渠道的 {field} 须填写有效域名列表：{channel_id}")
+            if channel.get("listing_document_hosts"):
+                if not channel.get("listing_item_selector") or not channel.get("listing_date_selector"):
+                    raise ValueError(f"网页渠道的披露文件须配置列表行与披露日期选择器：{channel_id}")
             if not isinstance(channel.get("listing_newest_first", False), bool):
                 raise ValueError(f"网页渠道的列表排序须为 true 或 false：{channel_id}")
             path_pattern = channel.get("article_path", "")
@@ -148,6 +159,8 @@ def change_channel(
 
         records = catalog["channels"]
         if operation == "add":
+            if isinstance(payload, dict) and payload.keys() & WEBSITE_FIELDS:
+                raise ValueError("网页渠道使用通用采集规则，请填写发布列表地址")
             if not isinstance(payload, dict) or payload.keys() - CREATE_FIELDS:
                 raise ValueError("请提交有效的渠道字段")
             kind = payload.get("kind")
@@ -155,8 +168,6 @@ def change_channel(
                 raise ValueError("可新增 RSS 或 Agent Browser 渠道")
             if allowed_kinds is not None and kind not in allowed_kinds:
                 raise ValueError("该接入方式不可添加到渠道清单")
-            if kind == "rss" and payload.keys() & WEBSITE_FIELDS:
-                raise ValueError("RSS 渠道使用订阅地址，网页提取规则仅适用于 Agent Browser")
             record = {key: value.strip() if isinstance(value, str) else value for key, value in payload.items()}
             if record.get("max_visits") is None:
                 record["max_visits"] = validate_max_visits(default_max_visits)

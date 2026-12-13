@@ -4,8 +4,8 @@ from datetime import datetime
 from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
-from trendradar.crawler.rss.archive import collect_archive
-from trendradar.crawler.rss.browser import BrowserError
+from trendradar.crawler.agent_browser import BrowserError
+from trendradar.crawler.agent_browser.archive import collect_archive
 
 
 LISTING = "https://example.org/releases/"
@@ -106,7 +106,9 @@ class WebsiteArchiveTests(unittest.TestCase):
                 self.assertEqual((result["pages_scanned"], result["links_found"]), (2, 5))
                 self.assertEqual([item["title"] for item in result["articles"]], titles)
                 self.assertEqual(result["articles"][0]["content"], "全部原文\n\n第二段")
-                self.assertEqual(browser._run.call_args_list[0], call("click", "#item-3"))
+                self.assertEqual(browser._run.call_args_list[:2], [
+                    call("scrollintoview", "#item-3"), call("click", "#item-3"),
+                ])
                 browser.close.assert_called_once()
                 if days == 3:
                     self.assertEqual(result["articles"][1]["attachments"], [
@@ -211,7 +213,10 @@ class WebsiteArchiveTests(unittest.TestCase):
 
         self.assertTrue(result["complete"])
         self.assertEqual(result["pages_scanned"], 2)
-        self.assertEqual(browser._run.call_args_list, [call("fill", "#item-3", "2"), call("click", "#item-4")])
+        self.assertEqual(browser._run.call_args_list, [
+            call("scrollintoview", "#item-3"), call("fill", "#item-3", "2"),
+            call("scrollintoview", "#item-4"), call("click", "#item-4"),
+        ])
         last_request = json.loads(client.chat.call_args_list[3].args[0][1]["content"])
         self.assertEqual(last_request["groups"][0]["text"], "§ 2 of 2")
 

@@ -3,13 +3,14 @@
 import re
 from pathlib import Path
 
-from .dedup import ARTICLE_LINE
+from .dedup import ARTICLE_LINE, REPORT_AI_PREFIX, REPORT_SECTION, WEBSITE_SECTION
 
 
 ACQUISITION_METHODS = {"rss", "website", "search", "hotlist"}
 SECTION_METHODS = {
     "RSS 订阅统计": "rss",
     "RSS 本次新增": "rss",
+    WEBSITE_SECTION: "website",
     "联网搜索结果": "search",
     "联网搜索本次新增": "search",
     "热点词汇统计": "hotlist",
@@ -17,7 +18,6 @@ SECTION_METHODS = {
     "本次新增热点新闻": "hotlist",
     "独立展示区": "unknown",
 }
-SECTION = re.compile(r"^(?:📊|📰|🆕|🔍|📋)\s+\*\*(.+?)\*\*\s+\(共 ")
 SOURCE_GROUP = re.compile(r"^\*\*(.+?)\*\*\s+\(\d+ 条\):\s*$")
 
 
@@ -44,16 +44,16 @@ def article_badges(content: str, methods: dict[str, str], explicit: str = "") ->
     source = ""
     for index, line in enumerate(content.split("\n")):
         line = line.strip()
-        if heading := SECTION.match(line):
+        if heading := REPORT_SECTION.match(line):
             section = SECTION_METHODS.get(heading[1], "unknown")
             source = ""
-        elif line.startswith("**✨ AI "):
+        elif line.startswith(REPORT_AI_PREFIX):
             section = "analysis"
         elif group := SOURCE_GROUP.match(line):
             source = group[1]
         elif section != "analysis" and (article := ARTICLE_LINE.match(line)):
             named_method = methods.get((article["source"] or source).strip())
-            if section in {"search", "hotlist"}:
+            if section in {"website", "search", "hotlist"}:
                 method = section
             elif section == "rss":
                 method = named_method if named_method in {"rss", "website", "unknown"} else explicit or "rss"

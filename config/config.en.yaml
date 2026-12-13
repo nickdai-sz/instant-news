@@ -279,6 +279,7 @@ display:
     - new_items                           # 1️⃣ New-items region
     - hotlist                             # 2️⃣ Hot-list region (keyword match / AI smart filter)
     - rss                                 # 3️⃣ RSS region
+    - website                             # Website collection region
     - web_search                          # 4️⃣ Web search region
     - standalone                          # 5️⃣ Standalone region
     - ai_analysis                         # 6️⃣ AI analysis region
@@ -290,6 +291,7 @@ display:
                                       # Note: the 🆕 new-marker in the hotspot-word stats is not affected by this
 
     rss: true                         # RSS region (true=show and analyze, false=hide and skip analysis)
+    website: true                     # Display collected web publications by source
     web_search: true                  # Web search region (true=show, false=hide)
     standalone: false                 # Standalone region: full hot-list/RSS, not subject to keyword filtering (true=show, false=hide)
     ai_analysis: true                 # AI analysis region (true=show, false=hide)

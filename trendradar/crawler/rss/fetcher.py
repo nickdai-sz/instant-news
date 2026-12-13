@@ -8,50 +8,20 @@ RSS 抓取器
 import time
 import random
 import re
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import List, Dict, Optional, Tuple
 from urllib.parse import urlsplit
 
 import requests
 
-from .parser import RSSParser
-from .browser import AgentBrowser, BrowserError
 from trendradar.core.collection_progress import report_task
-from trendradar.core.publication_window import PublicationWindow
+from trendradar.core.publication_window import DEFAULT_LOOKBACK_DAYS, PublicationWindow
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, CountedSession, VisitBudget, validate_max_visits
 from trendradar.storage.base import RSSItem, RSSData
 from trendradar.utils.time import get_configured_time, DEFAULT_TIMEZONE
 
-
-@dataclass
-class RSSFeedConfig:
-    """RSS 源配置"""
-    id: str                     # 源 ID
-    name: str                   # 显示名称
-    url: str                    # RSS URL
-    max_items: int = 0          # 最大条目数（RSS: 0=不限制；网页渠道: 0=默认10条）
-    enabled: bool = True        # 是否启用
-    max_age_days: Optional[int] = None  # 文章最大年龄（天），覆盖全局设置；None=使用全局，0=禁用过滤
-    article_path: str = ""              # 网页渠道可选文章路径规则，空值自动发现
-    article_timezone: str = ""          # 官网未带时区时使用该发布者时区
-    listing_title_pattern: str = ""     # 混合发布页的标题预筛规则
-    article_date_format: str = ""       # 官网采用非 ISO 日期时的日期格式
-    summary_from_body: bool = False     # 发布页元描述是站点通用文案时，从正文提取摘要
-    kind: str = ""
-    frequency: Optional[str] = None
-    max_visits: Optional[int] = None
-    lookback_days: Optional[int] = None
-    listing_item_selector: str = ""
-    listing_date_selector: str = ""
-    listing_newest_first: bool = False
-    listing_scope_selector: str = ""
-    next_page_selector: str = ""
-
-    @property
-    def uses_browser(self) -> bool:
-        # 兼容早期使用 article_path 表示网页渠道的内联配置。
-        return self.kind == "website" or (not self.kind and bool(self.article_path))
+from ..source import FeedConfig as RSSFeedConfig
+from .parser import RSSParser
 
 
 class RSSFetcher:
@@ -99,18 +69,29 @@ class RSSFetcher:
 
         self.parser = RSSParser(require_publication_date=require_publication_date)
         self.session = self._create_session()
-        browser_config = browser_config or {}
+        self.browser = None
         browser_feeds = [feed for feed in self.feeds if feed.uses_browser]
+        if not browser_feeds:
+            return
+
+        from ..agent_browser import AgentBrowser
+
+        browser_config = browser_config or {}
         browser_hosts = [host for feed in browser_feeds if (host := urlsplit(feed.url).hostname)]
+        resource_hosts = tuple(dict.fromkeys(host for feed in browser_feeds for host in feed.browser_resource_hosts))
         pagination_decider = None
-        if browser_feeds and pagination_ai_config and pagination_ai_config.get("MODEL"):
+        listing_decider = None
+        if pagination_ai_config and pagination_ai_config.get("MODEL"):
             from trendradar.ai.client import AIClient
-            from .archive_llm import choose_next
+            from ..agent_browser.archive_llm import choose_listing, choose_next
 
             client = AIClient(pagination_ai_config)
 
             def pagination_decider(page):
                 return choose_next(client, page)
+
+            def listing_decider(page):
+                return choose_listing(client, page)
 
         self.browser = AgentBrowser(
             binary=browser_config.get("binary", "agent-browser"),
@@ -118,10 +99,12 @@ class RSSFetcher:
             timeout=browser_config.get("timeout", 12),
             interval=browser_config.get("interval", 2),
             hosts=browser_hosts,
+            resource_hosts=resource_hosts,
             default_timezone=self.timezone,
             skip_before_date=skip_before_date,
             pagination_decider=pagination_decider,
-        ) if browser_feeds else None
+            listing_decider=listing_decider,
+        )
 
     def _create_session(self) -> requests.Session:
         """创建请求会话"""
@@ -183,7 +166,7 @@ class RSSFetcher:
             progress_error = listing_error or (budget.limit_message if budget.stopped else None)
             completed = True
             return items, progress_error
-        except (requests.RequestException, BrowserError, ValueError) as error:
+        except (requests.RequestException, ValueError) as error:
             print(f"[{mode}] {feed.name}: {error}")
             if isinstance(error, requests.RequestException):
                 if error.response is not None:
@@ -203,6 +186,8 @@ class RSSFetcher:
             if completed or progress_error:
                 state = "partial" if progress_error and items else "failed" if progress_error else "finished"
                 fields = {"items": len(items), "visits": budget.count}
+                if completed and feed.uses_browser and self.browser.listing_stop_reason:
+                    fields["stop_reason"] = self.browser.listing_stop_reason
                 if progress_error:
                     fields["error"] = re.sub(r"https?://[^\s]+", "[网址]", progress_error)[:240]
                 report_task(kind, feed.id, feed.name, state, **fields)
@@ -323,28 +308,10 @@ class RSSFetcher:
                     print(f"[警告] RSS feed '{feed_id}' 的 max_age_days 格式错误：{max_age_days_raw}")
                     max_age_days = None
 
-            feed = RSSFeedConfig(
-                id=feed_config.get("id", ""),
-                name=feed_config.get("name", ""),
-                url=feed_config.get("url", ""),
-                max_items=feed_config.get("max_items", 0),  # 0=不限制
-                enabled=feed_config.get("enabled", True),
-                max_age_days=max_age_days,  # None=使用全局，0=禁用，>0=覆盖
-                article_path=feed_config.get("article_path", ""),
-                kind=feed_config.get("kind", ""),
-                article_timezone=feed_config.get("article_timezone", ""),
-                listing_title_pattern=feed_config.get("listing_title_pattern", ""),
-                article_date_format=feed_config.get("article_date_format", ""),
-                summary_from_body=feed_config.get("summary_from_body", False),
-                max_visits=feed_config.get("max_visits"),
-                frequency=feed_config.get("frequency"),
-                lookback_days=feed_config.get("lookback_days"),
-                listing_item_selector=feed_config.get("listing_item_selector", ""),
-                listing_date_selector=feed_config.get("listing_date_selector", ""),
-                listing_newest_first=feed_config.get("listing_newest_first", False),
-                listing_scope_selector=feed_config.get("listing_scope_selector", ""),
-                next_page_selector=feed_config.get("next_page_selector", ""),
-            )
+            feed = RSSFeedConfig.from_channel(feed_config, default_lookback_days=None)
+            feed.max_age_days = max_age_days
+            if feed.automatic_listing and feed.lookback_days is None:
+                feed.lookback_days = config.get("default_lookback_days", DEFAULT_LOOKBACK_DAYS)
             if feed.id and feed.url:
                 feeds.append(feed)
 

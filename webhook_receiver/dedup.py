@@ -13,6 +13,9 @@ ARTICLE_LINE = re.compile(
     r"\[(?P<title>.+?)\]\((?P<url>https?://[^\s]+)\)(?=\s|$)", re.IGNORECASE,
 )
 REPORT_HEADER = re.compile(r"^\*\*(?:总新闻|类型)：\*\*", re.MULTILINE)
+REPORT_SECTION = re.compile(r"^(?:📊|📰|🆕|🔍|📋)\s+\*\*(.+?)\*\*\s+\(共 ")
+REPORT_AI_PREFIX = "**✨ AI "
+WEBSITE_SECTION = "网页采集"
 TRACKING_PARAMS = {"fbclid", "gclid", "msclkid"}
 
 
@@ -58,9 +61,18 @@ def filter_delivery(
     kept = []
     accepted = duplicates = 0
     skip_details = False
+    website_section = False
     for line in content.splitlines(keepends=True):
-        if match := ARTICLE_LINE.match(line):
-            skip_details = not _claim(db, match["title"], match["url"])
+        trimmed = line.lstrip()
+        if heading := REPORT_SECTION.match(trimmed):
+            website_section = heading[1] == WEBSITE_SECTION
+            skip_details = False
+        elif trimmed.startswith(REPORT_AI_PREFIX):
+            website_section = False
+            skip_details = False
+        elif match := ARTICLE_LINE.match(line):
+            identity_title = "" if website_section else match["title"]
+            skip_details = not _claim(db, identity_title, match["url"])
             if skip_details:
                 duplicates += 1
                 continue

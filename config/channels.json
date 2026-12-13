@@ -8,9 +8,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/csrc/c101971/zfxxgk_zdgk.shtml?channelid=17d5ff2fe43e488dba825807ae40d63f",
       "url": "https://www.csrc.gov.cn/csrc/c101971/zfxxgk_zdgk.shtml?channelid=17d5ff2fe43e488dba825807ae40d63f",
-      "listing_item_selector": "#codeId_list table tbody tr:has(a[href*='/csrc/c101928/']), #codeId_list table tbody tr:has(a[href*='/csrc/c101971/'][title*='行政处罚决定'])",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -22,10 +19,7 @@
       "id": "website-e279f3741e1a5719",
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/shenzhen/c104330/zfxxgk_zdgk.shtml?channelid=a3d847e5be4d40a5baaf387be4a56e9b",
-      "lookback_days": 60,
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true
+      "lookback_days": 60
     },
     {
       "id": "website-3e52c3e84ab73611",
@@ -34,18 +28,12 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/shanghai/c103874/zfxxgk_zdgk.shtml?channelid=c8318fc200764e38b30116c2d5f72b4b",
       "url": "https://www.csrc.gov.cn/shanghai/c103874/zfxxgk_zdgk.shtml?channelid=c8318fc200764e38b30116c2d5f72b4b",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
     {
       "name": "山东证监局",
       "kind": "website",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60,
       "url": "https://www.csrc.gov.cn/shandong/c104218/zfxxgk_zdgk.shtml?channelid=f8979e6c0b544e1992fea51d3c8739e3",
@@ -60,9 +48,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/beijing/c103570/zfxxgk_zdgk.shtml?channelid=53be9cf2273744cda5c5780e0dded972",
       "url": "https://www.csrc.gov.cn/beijing/c103570/zfxxgk_zdgk.shtml?channelid=53be9cf2273744cda5c5780e0dded972",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -73,9 +58,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/tianjin/c103608/zfxxgk_zdgk.shtml?channelid=8dce98784326429e9c97515b634723fe",
       "url": "https://www.csrc.gov.cn/tianjin/c103608/zfxxgk_zdgk.shtml?channelid=8dce98784326429e9c97515b634723fe",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -86,9 +68,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/hebei/c103646/zfxxgk_zdgk.shtml?channelid=e838879760e84c668062433e2cdbc389",
       "url": "https://www.csrc.gov.cn/hebei/c103646/zfxxgk_zdgk.shtml?channelid=e838879760e84c668062433e2cdbc389",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -99,9 +78,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/shanxi/c103684/zfxxgk_zdgk.shtml?channelid=085ed9d1e1dc437cb9945e961fb2f5a0",
       "url": "https://www.csrc.gov.cn/shanxi/c103684/zfxxgk_zdgk.shtml?channelid=085ed9d1e1dc437cb9945e961fb2f5a0",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -112,9 +88,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/neimenggu/c103722/zfxxgk_zdgk.shtml?channelid=e4f2dbcdd85c4bac9a9e9a6f2d093d19",
       "url": "https://www.csrc.gov.cn/neimenggu/c103722/zfxxgk_zdgk.shtml?channelid=e4f2dbcdd85c4bac9a9e9a6f2d093d19",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -125,9 +98,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/liaoning/c103760/zfxxgk_zdgk.shtml?channelid=94cc260b27d2430b8c39c21e4627cf2e",
       "url": "https://www.csrc.gov.cn/liaoning/c103760/zfxxgk_zdgk.shtml?channelid=94cc260b27d2430b8c39c21e4627cf2e",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -138,9 +108,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/jilin/c103798/zfxxgk_zdgk.shtml?channelid=9a3520fd5ea644c2ad6e05acd0a05401",
       "url": "https://www.csrc.gov.cn/jilin/c103798/zfxxgk_zdgk.shtml?channelid=9a3520fd5ea644c2ad6e05acd0a05401",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -151,9 +118,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/heilongjiang/c103836/zfxxgk_zdgk.shtml?channelid=370916bda2524acdb187191fbba13f44",
       "url": "https://www.csrc.gov.cn/heilongjiang/c103836/zfxxgk_zdgk.shtml?channelid=370916bda2524acdb187191fbba13f44",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -164,9 +128,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/jiangsu/c103912/zfxxgk_zdgk.shtml?channelid=b335834574a34e43874ef3dba68d5be5",
       "url": "https://www.csrc.gov.cn/jiangsu/c103912/zfxxgk_zdgk.shtml?channelid=b335834574a34e43874ef3dba68d5be5",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -177,9 +138,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/zhejiang/c103950/zfxxgk_zdgk.shtml?channelid=441d2ae10ef240cbbcfca758a73356f2",
       "url": "https://www.csrc.gov.cn/zhejiang/c103950/zfxxgk_zdgk.shtml?channelid=441d2ae10ef240cbbcfca758a73356f2",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -190,9 +148,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/anhui/c103988/zfxxgk_zdgk.shtml?channelid=83fb5344bde849ea8973f3715a680a15",
       "url": "https://www.csrc.gov.cn/anhui/c103988/zfxxgk_zdgk.shtml?channelid=83fb5344bde849ea8973f3715a680a15",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -203,9 +158,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/fujian/c104064/zfxxgk_zdgk.shtml?channelid=3df69151384a46cf8c8d11584cff5e94",
       "url": "https://www.csrc.gov.cn/fujian/c104064/zfxxgk_zdgk.shtml?channelid=3df69151384a46cf8c8d11584cff5e94",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -216,9 +168,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/jiangxi/c104178/zfxxgk_zdgk.shtml?channelid=97691c60bc9a4b96af8b79df53b13b74",
       "url": "https://www.csrc.gov.cn/jiangxi/c104178/zfxxgk_zdgk.shtml?channelid=97691c60bc9a4b96af8b79df53b13b74",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -229,9 +178,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/shandong/c104216/zfxxgk_zdgk.shtml?channelid=3a1acab4996548faa7532b957ebf4f8e",
       "url": "https://www.csrc.gov.cn/shandong/c104216/zfxxgk_zdgk.shtml?channelid=3a1acab4996548faa7532b957ebf4f8e",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -242,9 +188,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/henan/c104292/zfxxgk_zdgk.shtml?channelid=9724ed53f22a4333b91c65c349edaf48",
       "url": "https://www.csrc.gov.cn/henan/c104292/zfxxgk_zdgk.shtml?channelid=9724ed53f22a4333b91c65c349edaf48",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -255,9 +198,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/hubei/c104406/zfxxgk_zdgk.shtml?channelid=f0a7388893fa4c15a2d6482510e2fb31",
       "url": "https://www.csrc.gov.cn/hubei/c104406/zfxxgk_zdgk.shtml?channelid=f0a7388893fa4c15a2d6482510e2fb31",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -268,9 +208,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/hunan/c104482/zfxxgk_zdgk.shtml?channelid=9182876b7fe841d3a2990998f5b756f3",
       "url": "https://www.csrc.gov.cn/hunan/c104482/zfxxgk_zdgk.shtml?channelid=9182876b7fe841d3a2990998f5b756f3",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -281,9 +218,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/guangdong/c104558/zfxxgk_zdgk.shtml?channelid=02a93424320e46dea2631da827f96174",
       "url": "https://www.csrc.gov.cn/guangdong/c104558/zfxxgk_zdgk.shtml?channelid=02a93424320e46dea2631da827f96174",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -294,9 +228,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/guangxi/c104672/zfxxgk_zdgk.shtml?channelid=f12807ebb0f948afaf7070627fadad7e",
       "url": "https://www.csrc.gov.cn/guangxi/c104672/zfxxgk_zdgk.shtml?channelid=f12807ebb0f948afaf7070627fadad7e",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -307,9 +238,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/hainan/c104748/zfxxgk_zdgk.shtml?channelid=6d27bb42929c46ae8487a14f41fab43b",
       "url": "https://www.csrc.gov.cn/hainan/c104748/zfxxgk_zdgk.shtml?channelid=6d27bb42929c46ae8487a14f41fab43b",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -320,9 +248,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/chongqing/c104824/zfxxgk_zdgk.shtml?channelid=febe5cf9074b4ce6a52fd3d34d7a5cba",
       "url": "https://www.csrc.gov.cn/chongqing/c104824/zfxxgk_zdgk.shtml?channelid=febe5cf9074b4ce6a52fd3d34d7a5cba",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -333,9 +258,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/sichuan/c104900/zfxxgk_zdgk.shtml?channelid=6cd6f0ccbd2f49c6af32878d34c54ae6",
       "url": "https://www.csrc.gov.cn/sichuan/c104900/zfxxgk_zdgk.shtml?channelid=6cd6f0ccbd2f49c6af32878d34c54ae6",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -346,9 +268,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/guizhou/c104862/zfxxgk_zdgk.shtml?channelid=8bcfadbce6b74f178c37e6eafa9438b0",
       "url": "https://www.csrc.gov.cn/guizhou/c104862/zfxxgk_zdgk.shtml?channelid=8bcfadbce6b74f178c37e6eafa9438b0",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -359,9 +278,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/yunnan/c104786/zfxxgk_zdgk.shtml?channelid=99481e931fc94d13b8592449acb386a4",
       "url": "https://www.csrc.gov.cn/yunnan/c104786/zfxxgk_zdgk.shtml?channelid=99481e931fc94d13b8592449acb386a4",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -372,9 +288,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/xizang/c104710/zfxxgk_zdgk.shtml?channelid=10f9fd2824c444ffafeaed5192682d55",
       "url": "https://www.csrc.gov.cn/xizang/c104710/zfxxgk_zdgk.shtml?channelid=10f9fd2824c444ffafeaed5192682d55",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -385,9 +298,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/shaanxi/c104634/zfxxgk_zdgk.shtml?channelid=f0dad1ecc157416ea412e4a0608e04bd",
       "url": "https://www.csrc.gov.cn/shaanxi/c104634/zfxxgk_zdgk.shtml?channelid=f0dad1ecc157416ea412e4a0608e04bd",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -398,9 +308,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/gansu/c104596/zfxxgk_zdgk.shtml?channelid=8e13b6a296324a60bc247a4a8a1df6a6",
       "url": "https://www.csrc.gov.cn/gansu/c104596/zfxxgk_zdgk.shtml?channelid=8e13b6a296324a60bc247a4a8a1df6a6",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -411,9 +318,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/qinghai/c104520/zfxxgk_zdgk.shtml?channelid=439a663f89484376be17d4dcae953254",
       "url": "https://www.csrc.gov.cn/qinghai/c104520/zfxxgk_zdgk.shtml?channelid=439a663f89484376be17d4dcae953254",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -424,9 +328,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/ningxia/c104444/zfxxgk_zdgk.shtml?channelid=45da89683b9d4a4c9657ebc12da2a73c",
       "url": "https://www.csrc.gov.cn/ningxia/c104444/zfxxgk_zdgk.shtml?channelid=45da89683b9d4a4c9657ebc12da2a73c",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -437,9 +338,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/xinjiang/c104368/zfxxgk_zdgk.shtml?channelid=3d0077b1d74e4965ade6bdf997d3fce3",
       "url": "https://www.csrc.gov.cn/xinjiang/c104368/zfxxgk_zdgk.shtml?channelid=3d0077b1d74e4965ade6bdf997d3fce3",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -450,9 +348,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/dalian/c104254/zfxxgk_zdgk.shtml?channelid=fd0d6ccfc90640ec8af49b99d4af14f2",
       "url": "https://www.csrc.gov.cn/dalian/c104254/zfxxgk_zdgk.shtml?channelid=fd0d6ccfc90640ec8af49b99d4af14f2",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -463,9 +358,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/ningbo/c104140/zfxxgk_zdgk.shtml?channelid=8e2d5a7bf989489fb9caa99a39bfaa70",
       "url": "https://www.csrc.gov.cn/ningbo/c104140/zfxxgk_zdgk.shtml?channelid=8e2d5a7bf989489fb9caa99a39bfaa70",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -476,9 +368,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/xiamen/c104102/zfxxgk_zdgk.shtml?channelid=0c1b68108fca4de0b240caaa32f901ed",
       "url": "https://www.csrc.gov.cn/xiamen/c104102/zfxxgk_zdgk.shtml?channelid=0c1b68108fca4de0b240caaa32f901ed",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },
@@ -489,9 +378,6 @@
       "category": "证券监管",
       "homepage": "https://www.csrc.gov.cn/qingdao/c104026/zfxxgk_zdgk.shtml?channelid=e3e00f2b72414f1c9ea951eeb010a6cf",
       "url": "https://www.csrc.gov.cn/qingdao/c104026/zfxxgk_zdgk.shtml?channelid=e3e00f2b72414f1c9ea951eeb010a6cf",
-      "listing_item_selector": "#codeId_list table tbody tr",
-      "listing_date_selector": ".date",
-      "listing_newest_first": true,
       "max_visits": 100,
       "lookback_days": 60
     },

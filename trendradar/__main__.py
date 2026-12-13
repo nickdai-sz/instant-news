@@ -26,6 +26,8 @@ from trendradar.core.config import limit_accounts, parse_multi_account_config
 from trendradar.core.publication_window import DEFAULT_LOOKBACK_DAYS
 from trendradar.core.visit_budget import DEFAULT_MAX_VISITS, VisitBudget, save_visit_stats
 from trendradar.crawler import DataFetcher
+from trendradar.crawler.source import website_channel_ids
+from trendradar.report.website import website_report_items
 from trendradar.storage import convert_crawl_results_to_news_data
 from trendradar.utils.time import DEFAULT_TIMEZONE, format_iso_time_friendly
 from trendradar.utils.article import article_payload
@@ -102,8 +104,11 @@ class NewsAnalyzer:
         # RSS/平台/联网搜索元数据（用于报告头部展示）
         self._rss_source_total = 0
         self._rss_source_failed = 0
+        self._rss_report_source_total = 0
+        self._rss_report_source_failed = 0
         self._rss_total_count = 0
         self._rss_matched_count = 0
+        self._website_report_items = []
         self._hotlist_total_count = 0
         self._search_topic_total = 0
         self._search_topic_failed = 0
@@ -831,8 +836,9 @@ class NewsAnalyzer:
                     "platform_total": len(self.ctx.platform_ids) if self.ctx.config["ENABLE_CRAWLER"] else 0,
                     "rss_matched_count": self._rss_matched_count,
                     "rss_total_count": self._rss_total_count,
-                    "rss_source_total": self._rss_source_total,
-                    "rss_source_failed": self._rss_source_failed,
+                    "rss_source_total": self._rss_report_source_total,
+                    "rss_source_failed": self._rss_report_source_failed,
+                    "website_items": self._website_report_items,
                     "search_matched_count": self._search_matched_count,
                     "search_total_count": self._search_total_count,
                     "search_topic_total": self._search_topic_total,
@@ -870,8 +876,9 @@ class NewsAnalyzer:
         has_news_content = self._has_valid_content(stats, new_titles)
         has_rss_content = bool(rss_items and len(rss_items) > 0)
         has_search_content = bool(search_items and len(search_items) > 0)
+        website_count = sum(group["count"] for group in self._website_report_items)
         article_push = getattr(self, "_webhook_articles", None)
-        has_any_content = has_news_content or has_rss_content or has_search_content or bool(
+        has_any_content = has_news_content or has_rss_content or has_search_content or website_count > 0 or bool(
             cfg.get("GENERIC_WEBHOOK_URL") and article_push
         )
 
@@ -891,9 +898,11 @@ class NewsAnalyzer:
                 content_parts.append(f"热榜 {news_count} 条")
             if rss_count > 0:
                 content_parts.append(f"RSS {rss_count} 条")
+            if website_count > 0:
+                content_parts.append(f"网页采集 {website_count} 条")
             if search_count > 0:
                 content_parts.append(f"联网搜索 {search_count} 条")
-            total_count = news_count + rss_count + search_count
+            total_count = news_count + rss_count + website_count + search_count
             if not content_parts and article_push:
                 total_count = len(article_push)
                 content_parts.append(f"文章 {total_count} 条")
@@ -914,7 +923,10 @@ class NewsAnalyzer:
                     print(f"[推送] 调度器: 时间段 {schedule.period_name or schedule.period_key} 今天首次推送")
 
             # AI 分析：优先使用传入的结果，避免重复分析
-            if ai_result is None:
+            if ai_result is None and (
+                not website_count or has_news_content or has_rss_content
+                or has_search_content or standalone_data or article_push
+            ):
                 ai_config = cfg.get("AI_ANALYSIS", {})
                 if ai_config.get("ENABLED", False):
                     ai_result = self._run_ai_analysis(
@@ -932,8 +944,9 @@ class NewsAnalyzer:
             report_data["platform_total"] = len(self.ctx.platform_ids) if self.ctx.config["ENABLE_CRAWLER"] else 0
             report_data["rss_matched_count"] = self._rss_matched_count
             report_data["rss_total_count"] = self._rss_total_count
-            report_data["rss_source_total"] = self._rss_source_total
-            report_data["rss_source_failed"] = self._rss_source_failed
+            report_data["rss_source_total"] = self._rss_report_source_total
+            report_data["rss_source_failed"] = self._rss_report_source_failed
+            report_data["website_items"] = self._website_report_items
             report_data["search_matched_count"] = self._search_matched_count
             report_data["search_total_count"] = self._search_total_count
             report_data["search_topic_total"] = self._search_topic_total
@@ -1093,34 +1106,15 @@ class NewsAnalyzer:
 
         collection = None
         try:
-            from trendradar.crawler.rss import RSSFetcher, RSSFeedConfig
+            from trendradar.crawler.rss import RSSFetcher
+            from trendradar.crawler.source import FeedConfig
             from trendradar.storage.base import RSSData
 
             # 构建 RSS 源配置
             default_lookback_days = self.ctx.config.get("COLLECTION_LOOKBACK_DAYS", DEFAULT_LOOKBACK_DAYS)
             feeds = []
             for feed_config in rss_feeds:
-                feed = RSSFeedConfig(
-                    id=feed_config.get("id", ""),
-                    name=feed_config.get("name", ""),
-                    url=feed_config.get("url", ""),
-                    max_items=feed_config.get("max_items", 0),
-                    enabled=feed_config.get("enabled", True),
-                    article_path=feed_config.get("article_path", ""),
-                    kind=feed_config.get("kind", ""),
-                    article_timezone=feed_config.get("article_timezone", ""),
-                    listing_title_pattern=feed_config.get("listing_title_pattern", ""),
-                    article_date_format=feed_config.get("article_date_format", ""),
-                    summary_from_body=feed_config.get("summary_from_body", False),
-                    frequency=feed_config.get("frequency"),
-                    max_visits=feed_config.get("max_visits"),
-                    lookback_days=feed_config.get("lookback_days", default_lookback_days),
-                    listing_item_selector=feed_config.get("listing_item_selector", ""),
-                    listing_date_selector=feed_config.get("listing_date_selector", ""),
-                    listing_newest_first=feed_config.get("listing_newest_first", False),
-                    listing_scope_selector=feed_config.get("listing_scope_selector", ""),
-                    next_page_selector=feed_config.get("next_page_selector", ""),
-                )
+                feed = FeedConfig.from_channel(feed_config, default_lookback_days)
                 if target_id and feed.id != target_id:
                     continue
                 if rss_only and feed.uses_browser:
@@ -1134,6 +1128,9 @@ class NewsAnalyzer:
 
             self._rss_source_total = len(feeds)
             self._rss_source_failed = 0
+            native_rss_ids = {feed.id for feed in feeds if not feed.uses_browser}
+            self._rss_report_source_total = len(native_rss_ids)
+            self._rss_report_source_failed = 0
             now = self.ctx.get_time()
             if not manual:
                 default_frequency = self.ctx.config.get("COLLECTION_FREQUENCY", "always")
@@ -1182,6 +1179,7 @@ class NewsAnalyzer:
             rss_data.dedup_lookback_days = rss_config.get("DEDUP_LOOKBACK_DAYS", 0)
 
             self._rss_source_failed = len(rss_data.failed_ids)
+            self._rss_report_source_failed = len(native_rss_ids.intersection(rss_data.failed_ids))
 
             # 保存到存储后端
             if self.storage_manager.save_rss_data(rss_data):
@@ -1247,27 +1245,26 @@ class NewsAnalyzer:
         from trendradar.core.analyzer import count_rss_frequency
 
         # 从 display.regions.rss 统一控制 RSS 分析和展示
-        rss_display_enabled = self.ctx.config.get("DISPLAY", {}).get("REGIONS", {}).get("RSS", True)
-
-        # 加载关键词配置
-        try:
-            word_groups, filter_words, global_filters = self.ctx.load_frequency_words(self.frequency_file)
-        except FileNotFoundError:
-            word_groups, filter_words, global_filters = [], [], []
+        display_regions = self.ctx.config.get("DISPLAY", {}).get("REGIONS", {})
+        rss_display_enabled = display_regions.get("RSS", True)
+        website_ids = website_channel_ids(self.ctx.rss_feeds)
+        website_display_enabled = bool(website_ids) and display_regions.get("WEBSITE", True)
 
         timezone = self.ctx.timezone
-        max_news_per_keyword = self.ctx.config.get("MAX_NEWS_PER_KEYWORD", 0)
-        sort_by_position_first = self.ctx.config.get("SORT_BY_POSITION_FIRST", False)
 
         rss_stats = None
         rss_new_stats = None
         raw_rss_items = None  # 原始 RSS 条目列表（用于独立展示区）
         rss_new_urls = set()  # 原始新增 RSS URLs（未经关键词过滤）
+        new_items_dict = (
+            self.storage_manager.detect_new_rss_items(rss_data)
+            if self.report_mode == "incremental" or rss_display_enabled or website_display_enabled
+            else {}
+        )
 
         # 1. 首先获取原始条目（用于独立展示区，不受 display.regions.rss 影响）
         # 根据模式获取原始条目
         if self.report_mode == "incremental":
-            new_items_dict = self.storage_manager.detect_new_rss_items(rss_data)
             if new_items_dict:
                 raw_rss_items = self._convert_rss_items_to_list(new_items_dict, rss_data.id_to_name)
         elif self.report_mode == "current":
@@ -1286,6 +1283,14 @@ class NewsAnalyzer:
             if all_data:
                 raw_rss_items = self._convert_rss_items_to_list(all_data.items, all_data.id_to_name)
 
+        new_items = self._convert_rss_items_to_list(new_items_dict or {}, rss_data.id_to_name)
+        self._website_report_items = website_report_items(
+            [item for item in raw_rss_items or [] if item["feed_id"] in website_ids],
+            [item for item in new_items if item["feed_id"] in website_ids],
+            timezone,
+        ) if website_display_enabled else []
+        raw_rss_items = [item for item in raw_rss_items or [] if item["feed_id"] not in website_ids] or None
+
         # 统计本模式的新鲜度过滤后条目数，不依赖展示开关或关键词匹配结果
         self._rss_total_count = len(raw_rss_items or [])
 
@@ -1294,22 +1299,25 @@ class NewsAnalyzer:
             return None, None, raw_rss_items, rss_new_urls
 
         # 2. 获取新增条目（用于统计）
-        new_items_dict = self.storage_manager.detect_new_rss_items(rss_data)
-        new_items_list = None
-        if new_items_dict:
-            new_items_list = self._convert_rss_items_to_list(new_items_dict, rss_data.id_to_name)
-            if new_items_list:
-                print(f"[RSS] 检测到 {len(new_items_list)} 条新增")
-                # 收集原始新增 URLs（未经关键词过滤，用于 AI 模式 is_new 检测）
-                rss_new_urls = {item["url"] for item in new_items_list if item.get("url")}
+        new_items_list = [item for item in new_items if item["feed_id"] not in website_ids] or None
+        if new_items_list:
+            print(f"[RSS] 检测到 {len(new_items_list)} 条新增")
+            # 收集原始新增 URLs（未经关键词过滤，用于 AI 模式 is_new 检测）
+            rss_new_urls = {item["url"] for item in new_items_list if item.get("url")}
+
+        if not raw_rss_items:
+            return None, None, None, rss_new_urls
+
+        try:
+            word_groups, filter_words, global_filters = self.ctx.load_frequency_words(self.frequency_file)
+        except FileNotFoundError:
+            word_groups, filter_words, global_filters = [], [], []
+        max_news_per_keyword = self.ctx.config.get("MAX_NEWS_PER_KEYWORD", 0)
+        sort_by_position_first = self.ctx.config.get("SORT_BY_POSITION_FIRST", False)
 
         # 3. 根据模式获取统计条目
         if self.report_mode == "incremental":
             # 增量模式：统计条目就是新增条目
-            if not new_items_list:
-                print("[RSS] 增量模式：没有新增 RSS 条目")
-                return None, None, raw_rss_items, rss_new_urls
-
             rss_stats, _ = count_rss_frequency(
                 rss_items=new_items_list,
                 word_groups=word_groups,
@@ -1329,11 +1337,6 @@ class NewsAnalyzer:
 
         elif self.report_mode == "current":
             # 当前榜单模式：统计=当前榜单所有条目
-            # raw_rss_items 已在前面获取
-            if not raw_rss_items:
-                print("[RSS] 当前榜单模式：没有 RSS 数据")
-                return None, None, None, rss_new_urls
-
             rss_stats, _ = count_rss_frequency(
                 rss_items=raw_rss_items,
                 word_groups=word_groups,
@@ -1368,11 +1371,6 @@ class NewsAnalyzer:
 
         else:
             # daily 模式：统计=当天所有条目
-            # raw_rss_items 已在前面获取
-            if not raw_rss_items:
-                print("[RSS] 当日汇总模式：没有 RSS 数据")
-                return None, None, None, rss_new_urls
-
             rss_stats, _ = count_rss_frequency(
                 rss_items=raw_rss_items,
                 word_groups=word_groups,
@@ -1808,12 +1806,10 @@ class NewsAnalyzer:
 
         new_titles = self.ctx.detect_new_titles(current_platform_ids) if current_platform_ids else {}
         time_info = self.ctx.format_time()
-        try:
-            word_groups, filter_words, global_filters = self.ctx.load_frequency_words(self.frequency_file)
-        except FileNotFoundError:
-            if current_platform_ids:
-                raise
-            word_groups, filter_words, global_filters = [], [], []
+        word_groups, filter_words, global_filters = (
+            self.ctx.load_frequency_words(self.frequency_file)
+            if current_platform_ids else ([], [], [])
+        )
 
         html_file = None
         stats = []
@@ -2073,6 +2069,8 @@ class NewsAnalyzer:
     def run(self) -> None:
         """执行分析流程"""
         try:
+            self._website_report_items = []
+            self._rss_report_source_total = self._rss_report_source_failed = 0
             if self._webhook_articles is not None:
                 self._webhook_articles.clear()
             if not self._initialize_and_check_config():
@@ -2133,9 +2131,10 @@ def _export_website(args) -> int:
 
     from trendradar.core.publication_window import PublicationWindow
     from trendradar.core.visit_budget import VisitLimitReached
-    from trendradar.crawler.rss import RSSFeedConfig
-    from trendradar.crawler.rss.archive_llm import choose_next
-    from trendradar.crawler.rss.browser import AgentBrowser, BrowserError, _public_address
+    from trendradar.crawler.agent_browser import AgentBrowser, BrowserError
+    from trendradar.crawler.agent_browser.archive_llm import choose_listing, choose_next
+    from trendradar.crawler.agent_browser.browser_policy import _public_address
+    from trendradar.crawler.source import FeedConfig
 
     def listing_identity(url):
         parts = _public_address(url)
@@ -2159,10 +2158,6 @@ def _export_website(args) -> int:
             and listing_identity(channel.get("url", "")) == identity
         ), {})
 
-        def option(field, flag=None, default=""):
-            explicit = getattr(args, flag or field, None)
-            return explicit if explicit is not None else profile.get(field, default)
-
         timezone = config.get("TIMEZONE", DEFAULT_TIMEZONE)
         settings = rss_config["BROWSER"]
         ai_config = config.get("AI", {})
@@ -2173,19 +2168,28 @@ def _export_website(args) -> int:
         def decide_next(page):
             return choose_next(client, page)
 
-        feed = RSSFeedConfig(
+        def decide_listing(page):
+            return choose_listing(client, page)
+
+        diagnostic_options = (
+            args.article_path, args.listing_selector, args.listing_item_selector,
+            args.listing_date_selector, args.next_page_selector,
+        )
+        feed = FeedConfig(
             id=profile.get("id", ""),
             name=profile.get("name") or identity[0],
             url=listing_url,
             kind="website",
-            article_path=option("article_path"),
-            article_date_format=option("article_date_format"),
-            article_timezone=option("article_timezone"),
-            listing_item_selector=option("listing_item_selector"),
-            listing_date_selector=option("listing_date_selector"),
-            listing_newest_first=option("listing_newest_first", default=False),
-            listing_scope_selector=option("listing_scope_selector", "listing_selector"),
-            next_page_selector=option("next_page_selector"),
+            article_path=args.article_path or "",
+            article_date_format=args.article_date_format or "",
+            article_timezone=args.article_timezone or "",
+            listing_item_selector=args.listing_item_selector or "",
+            listing_date_selector=args.listing_date_selector or "",
+            listing_newest_first=args.listing_newest_first is True,
+            infer_listing_order=args.listing_newest_first is not False,
+            listing_scope_selector=args.listing_selector or "",
+            next_page_selector=args.next_page_selector or "",
+            automatic_listing=all(option is None for option in diagnostic_options),
         )
         include_content = args.include_content or args.published_selector is not None or args.content_selector is not None
         if include_content and client is None:
@@ -2200,19 +2204,20 @@ def _export_website(args) -> int:
             datetime.combine(start_date, time.min, zone).astimezone(UTC), now.astimezone(UTC), zone,
             date_only_by_calendar=True,
         )
-        maximum = option("max_visits", default=config["COLLECTION_MAX_VISITS"])
+        maximum = args.max_visits if args.max_visits is not None else profile.get("max_visits")
         if maximum is None:
             maximum = config["COLLECTION_MAX_VISITS"]
         budget = VisitBudget(maximum)
         browser = AgentBrowser(
             binary=settings.get("binary", "agent-browser"), executable=settings.get("executable", ""),
             interval=settings.get("interval", 2), timeout=settings.get("timeout", 12),
-            hosts=[identity[0]], default_timezone=timezone,
+            hosts=(identity[0],), default_timezone=timezone,
             pagination_decider=decide_next if client else None,
+            listing_decider=decide_listing if client else None,
         )
         with budget.activate():
             if include_content:
-                from trendradar.crawler.rss.archive import collect_archive
+                from trendradar.crawler.agent_browser.archive import collect_archive
 
                 result = collect_archive(
                     browser, listing_url, args.days, timezone, client=client, article_path=feed.article_path,
@@ -2238,7 +2243,7 @@ def _export_website(args) -> int:
                     "pages_scanned": browser.listing_pages, "links_found": browser.listing_links,
                     "listing_exhausted": browser.listing_exhausted,
                     "stop_reason": browser.listing_stop_reason or ("incomplete" if problem else "end_of_listing"),
-                    "complete": not problem,
+                    "complete": not problem and browser.listing_stop_reason != "window_covered_inferred",
                     "articles": [
                         {"title": item.title, "url": item.url, "published_at": item.published_at}
                         for item in articles
@@ -2286,7 +2291,7 @@ def main():
     parser.add_argument("--listing-date-selector", metavar="CSS", help="单条文章公开发布时间的 CSS 选择器")
     parser.add_argument(
         "--listing-newest-first", action=argparse.BooleanOptionalAction, default=None,
-        help="声明列表按公开发布时间从新到旧排序",
+        help="声明列表按发布时间降序排列；使用 --no-listing-newest-first 可关闭自动推断降序",
     )
     parser.add_argument("--next-page-selector", metavar="CSS", help="网站采集的下一页按钮 CSS 选择器")
     parser.add_argument("--include-content", action="store_true", help="使用 AI 导出文章正文及可选作者和附件")

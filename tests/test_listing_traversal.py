@@ -1,9 +1,14 @@
+import subprocess
+import sys
 import unittest
 from datetime import datetime
-from unittest.mock import Mock, patch
+from pathlib import Path
+from unittest.mock import Mock, call, patch
 from zoneinfo import ZoneInfo
 
+from trendradar.core.publication_window import PublicationWindow
 from trendradar.core.visit_budget import count_visit
+from trendradar.crawler.agent_browser import BrowserError, WebsiteCollector
 from trendradar.crawler.rss.fetcher import RSSFeedConfig, RSSFetcher
 
 
@@ -33,7 +38,43 @@ def listing(page, items, *, has_next):
     return {"url": url, "html": "", "entries": entries, "articles": items, "articles_scoped": True}
 
 
+def semantic_listing(page, items, *, last=False, descending=False):
+    result = listing(page, items, has_next=True)
+    result["article_scope"] = "semantic"
+    result["publication_descending"] = descending
+    if last:
+        result["entries"][0].update(href="", enabled=False)
+    return result
+
+
 class ListingTraversalTests(unittest.TestCase):
+    def test_agent_browser_and_rss_only_collection_are_independent(self):
+        agent_browser_script = """
+import sys
+from trendradar.crawler.agent_browser import AgentBrowser, WebsiteCollector
+from trendradar.crawler.agent_browser.archive import collect_archive
+
+assert "feedparser" not in sys.modules
+assert "trendradar.crawler.rss" not in sys.modules
+"""
+        rss_script = """
+import sys
+from trendradar.crawler.rss import RSSFeedConfig, RSSFetcher
+
+fetcher = RSSFetcher([RSSFeedConfig("feed", "Feed", "https://example.org/feed.xml", kind="rss")])
+fetcher.session.close()
+assert fetcher.browser is None
+assert "trendradar.crawler.agent_browser" not in sys.modules
+"""
+        for script in (agent_browser_script, rss_script):
+            with self.subTest(script=script):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", script],
+                    cwd=Path(__file__).resolve().parents[1],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def fetcher(self, **settings):
         feed = RSSFeedConfig(
             "notice", "监管措施", LISTING_URL, kind="website", lookback_days=60,
@@ -42,6 +83,27 @@ class ListingTraversalTests(unittest.TestCase):
         fetcher = RSSFetcher([feed], timezone="Asia/Shanghai")
         self.addCleanup(fetcher.session.close)
         return fetcher, feed
+
+    def test_collector_can_retry_with_the_same_driver_without_reusing_listing_status(self):
+        feed = RSSFeedConfig("notice", "监管措施", LISTING_URL, kind="website", lookback_days=60)
+        browser = Mock()
+        collector = WebsiteCollector(browser, default_timezone="Asia/Shanghai")
+        row = article("c7676250", "2026-12-09")
+        browser._listing_page.side_effect = [
+            listing(1, [row], has_next=True),
+            listing(1, [row], has_next=False),
+        ]
+        browser._navigate.side_effect = BrowserError("翻页请求失败")
+        window = PublicationWindow.recent(feed.lookback_days, NOW)
+
+        self.assertEqual([item.url for item in collector.fetch(feed, window=window)], [row["url"]])
+        self.assertEqual(collector.status.error, "翻页请求失败")
+        self.assertEqual(collector.status.stop_reason, "listing_error")
+
+        self.assertEqual([item.url for item in collector.fetch(feed, window=window)], [row["url"]])
+        self.assertIsNone(collector.status.error)
+        self.assertEqual(collector.status.stop_reason, "listing_exhausted")
+        self.assertEqual((collector.status.pages, collector.status.links), (1, 1))
 
     def test_descending_date_only_listing_stops_after_crossing_window(self):
         fetcher, feed = self.fetcher(
@@ -99,6 +161,266 @@ class ListingTraversalTests(unittest.TestCase):
         self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
         self.assertIsNone(error)
 
+    def test_catalog_website_uses_semantic_listing_and_keeps_titles_without_keyword_rules(self):
+        feed = RSSFeedConfig.from_channel({
+            "id": "site", "name": "Site", "url": LISTING_URL, "kind": "website",
+            "listing_item_selector": ".previous-template", "listing_title_pattern": "行政处罚决定",
+        }, default_lookback_days=60)
+        fetcher = RSSFetcher([feed], timezone="Asia/Shanghai")
+        self.addCleanup(fetcher.session.close)
+        row = article("notice", "2026-12-01", "招股说明书")
+        page = {
+            **listing(1, [row], has_next=False), "article_scope": "semantic", "entries": [{
+                "id": 1, "kind": "element", "href": "", "selector": ".next",
+                "label": "下一页", "enabled": False, "rel": "next", "group": [], "current": "", "markup": "button",
+            }],
+        }
+        with patch.object(fetcher.browser, "_listing_page", return_value=page):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertFalse(feed.listing_item_selector)
+        self.assertFalse(feed.listing_title_pattern)
+        self.assertEqual([item.title for item in items], ["招股说明书"])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
+        self.assertIsNone(error)
+
+    def test_generic_listing_saves_documents_without_visiting_and_reports_unconfirmed_end(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        file_url = "http://documents.example.org/filing.pdf"
+        row = {**article("filing", "2026-10-14", "文件"), "url": file_url}
+        page = {**listing(1, [row], has_next=False), "article_scope": "semantic"}
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=page),
+            patch.object(fetcher.browser, "_new_detail_browser") as detail,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertEqual([(item.url, item.published_at) for item in items], [(file_url, "2026-10-14")])
+        detail.assert_not_called()
+        self.assertEqual(fetcher.browser.listing_stop_reason, "listing_end_unconfirmed")
+        self.assertIn("无法确认", error)
+
+    def test_generic_pagination_checks_later_pages_when_sort_order_is_unknown(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        early = article("older", "2026-09-10")
+        recent = article("recent", "2026-12-05")
+        first = {**listing(1, [early], has_next=True), "article_scope": "semantic"}
+        second = {**listing(2, [recent], has_next=False), "article_scope": "semantic"}
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=first),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=second),
+            patch.object(fetcher.browser, "_navigate") as advance,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        advance.assert_called_once_with(LISTING_URL + "&page=2")
+        self.assertEqual([item.url for item in items], [recent["url"]])
+        self.assertEqual(fetcher.browser.listing_pages, 2)
+        self.assertEqual(error, "无法确认发布列表已读完")
+
+    def test_generic_listing_stops_after_a_strictly_older_page_and_saves_visits(self):
+        fetcher, feed = self.fetcher(automatic_listing=True, max_visits=3)
+        pinned = {**article("pinned", "2026-09-01"), "pinned": True}
+        recent = article("recent", "2026-12-05")
+        boundary = {**article("filing", "2026-10-14"), "url": "https://files.example.org/boundary.pdf"}
+        first = semantic_listing(1, [pinned, recent, boundary])
+        second = semantic_listing(2, [pinned, article("older", "2026-10-13"), article("oldest", "2026-10-12")])
+
+        def open_listing(_url):
+            count_visit()
+            return first
+
+        with (
+            patch.object(fetcher.browser, "_listing_page", side_effect=open_listing),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=second),
+            patch.object(fetcher.browser, "_navigate", side_effect=lambda _url: count_visit()) as advance,
+            patch.object(fetcher.browser, "_new_detail_browser") as details,
+            patch("trendradar.crawler.rss.fetcher.report_task") as progress,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        advance.assert_called_once_with(LISTING_URL + "&page=2")
+        details.assert_not_called()
+        self.assertEqual(fetcher.visit_stats[("website", feed.id)]["visits"], 2)
+        self.assertEqual([item.url for item in items], [recent["url"], boundary["url"]])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "window_covered_inferred")
+        self.assertFalse(fetcher.browser.listing_exhausted)
+        self.assertEqual(progress.call_args.kwargs["stop_reason"], "window_covered_inferred")
+        self.assertIsNone(error)
+
+    def test_generic_listing_can_require_confirmation_without_disabling_structure_detection(self):
+        fetcher, feed = self.fetcher(automatic_listing=True, infer_listing_order=False)
+        latest = article("recent", "2026-12-05")
+        first = semantic_listing(1, [latest, article("older", "2026-10-13")])
+        second = semantic_listing(2, [article("old", "2026-10-12"), article("oldest", "2026-10-11")])
+        last = semantic_listing(3, [article("late", "2026-12-01")], last=True)
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=first),
+            patch.object(fetcher.browser, "_listing_snapshot", side_effect=[second, last]),
+            patch.object(fetcher.browser, "_navigate") as advance,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertEqual(advance.call_count, 2)
+        self.assertEqual([item.published_at for item in items], ["2026-12-05", "2026-12-01"])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
+        self.assertIsNone(error)
+
+    def test_generic_listing_with_declared_order_keeps_boundary_day_documents_on_next_page(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        recent = article("recent", "2026-12-05")
+        early_on_boundary_day = article("early", "2026-10-14T00:01:00+08:00")
+        boundary = {**article("filing", "2026-10-14"), "url": "https://files.example.org/boundary.pdf"}
+        first = semantic_listing(1, [recent, early_on_boundary_day], descending=True)
+        second = semantic_listing(2, [boundary, article("older", "2026-10-13")], descending=True)
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=first),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=second),
+            patch.object(fetcher.browser, "_navigate") as advance,
+            patch.object(fetcher.browser, "_new_detail_browser") as details,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        advance.assert_called_once_with(LISTING_URL + "&page=2")
+        details.assert_not_called()
+        self.assertEqual([item.url for item in items], [recent["url"], boundary["url"]])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "window_covered")
+        self.assertIsNone(error)
+
+    def test_generic_listing_continues_after_disordered_or_undated_rows(self):
+        recent = article("recent", "2026-12-05")
+        late_listing_row = article("late-listing-row", "2026-12-01")
+        for problem, first_rows in (
+            ("reversed", [recent, article("older-than-page-two", "2026-09-01")]),
+            ("undated", [recent, article("undated", ""), article("older", "2026-10-09")]),
+        ):
+            with self.subTest(problem=problem):
+                fetcher, feed = self.fetcher(automatic_listing=True)
+                first = semantic_listing(1, first_rows)
+                second = semantic_listing(2, [article("old", "2026-10-08"), article("older-still", "2026-10-07")])
+                third = semantic_listing(3, [late_listing_row], last=True)
+                with (
+                    patch.object(fetcher.browser, "_listing_page", return_value=first),
+                    patch.object(fetcher.browser, "_listing_snapshot", side_effect=[second, third]),
+                    patch.object(fetcher.browser, "_navigate") as advance,
+                    patch.object(fetcher.browser, "_new_detail_browser") as details,
+                    patch.object(fetcher.browser._collector, "_detail_article", return_value=None),
+                ):
+                    items, error = fetcher.fetch_feed(feed, now=NOW)
+
+                self.assertEqual(advance.call_args_list, [call(LISTING_URL + "&page=2"), call(LISTING_URL + "&page=3")])
+                self.assertEqual([item.url for item in items], [recent["url"], late_listing_row["url"]])
+                self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
+                if problem == "undated":
+                    details.assert_called_once()
+                    self.assertIn("公开发布时间无法核实", error)
+                else:
+                    details.assert_not_called()
+                    self.assertIsNone(error)
+
+    def test_generic_listing_prefers_confirmed_end_over_inferred_order(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        recent = article("recent", "2026-12-05")
+        first = semantic_listing(1, [recent, article("older", "2026-10-13")])
+        last = semantic_listing(2, [article("old", "2026-10-12"), article("oldest", "2026-10-11")], last=True)
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=first),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=last),
+            patch.object(fetcher.browser, "_navigate") as advance,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        advance.assert_called_once_with(LISTING_URL + "&page=2")
+        self.assertEqual([item.url for item in items], [recent["url"]])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "listing_exhausted")
+        self.assertTrue(fetcher.browser.listing_exhausted)
+        self.assertIsNone(error)
+
+    def test_generic_listing_keeps_only_the_candidate_group_confirmed_by_the_model(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        row = article("notice", "2026-12-01", "公告")
+        other = article("related", "2026-12-01", "关联公告")
+        page = {
+            **listing(1, [], has_next=False), "article_scope": "ambiguous",
+            "article_candidates": [
+                {"id": 1, "articles": [row], "scoped": True, "publication_descending": False},
+                {"id": 2, "articles": [other], "scoped": True, "publication_descending": False},
+            ],
+        }
+        decider = Mock(return_value=1)
+        fetcher.browser._collector.listing_decider = decider
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=page),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=page),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        decider.assert_called_once_with(page)
+        self.assertEqual([item.url for item in items], [row["url"]])
+        self.assertEqual(error, "无法确认发布列表已读完")
+
+    def test_generic_empty_listing_requires_positive_page_evidence(self):
+        fetcher, feed = self.fetcher(automatic_listing=True)
+        empty = {**listing(1, [], has_next=False), "article_scope": "unscoped"}
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=empty),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=empty),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+        self.assertEqual(items, [])
+        self.assertIsNotNone(error)
+        self.assertFalse(fetcher.browser.listing_exhausted)
+
+        with patch.object(fetcher.browser, "_listing_page", return_value={**empty, "listing_empty_confirmed": True}):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+        self.assertEqual(items, [])
+        self.assertIsNone(error)
+        self.assertTrue(fetcher.browser.listing_exhausted)
+
+    def test_disclosure_documents_use_listing_dates_without_opening_files(self):
+        url = "https://www.stcn.com/ipo/xinpi.html"
+        feed = RSSFeedConfig(
+            "ipo", "资本市场", url, kind="website", lookback_days=30,
+            listing_item_selector="#ipo-xinpi-table > tbody > tr",
+            listing_date_selector="td:nth-child(4)", listing_newest_first=True,
+            next_page_selector=".list-pagination .next",
+            browser_resource_hosts=("static-web.stcn.com",),
+            listing_document_hosts=("static.sse.com.cn", "www.bse.cn"),
+        )
+        fetcher = RSSFetcher([feed], timezone="Asia/Shanghai")
+        self.addCleanup(fetcher.session.close)
+        sse = "http://static.sse.com.cn/disclosure/notice.pdf"
+        bse = "https://www.bse.cn/disclosure/boundary.pdf"
+        pages = [
+            {"url": url, "articles_scoped": True, "articles": [
+                {"url": sse, "title": "交易所公告", "published": "2026-12-13"},
+                {"url": "https://unlisted.example.org/notice.pdf", "title": "其他来源", "published": "2026-12-13"},
+            ], "entries": [{"id": 1, "selected": True, "enabled": True, "selector": ".next", "href": ""}]},
+            {"url": url, "articles_scoped": True, "articles": [
+                {"url": bse, "title": "边界日公告", "published": "2026-11-13"},
+                {"url": "https://www.bse.cn/disclosure/old.pdf", "title": "旧公告", "published": "2026-11-12"},
+            ]},
+        ]
+        with (
+            patch.object(fetcher.browser, "_listing_page", return_value=pages[0]),
+            patch.object(fetcher.browser, "_listing_snapshot", return_value=pages[1]),
+            patch.object(fetcher.browser, "_run") as run,
+            patch.object(fetcher.browser, "_new_detail_browser") as details,
+        ):
+            items, error = fetcher.fetch_feed(feed, now=NOW)
+
+        self.assertEqual(run.call_args_list, [call("scrollintoview", ".next"), call("click", ".next")])
+        details.assert_not_called()
+        self.assertIn("static-web.stcn.com", fetcher.browser.resource_hosts)
+        self.assertNotIn("static.sse.com.cn", fetcher.browser.hosts.split(","))
+        self.assertEqual([(item.url, item.published_at) for item in items], [
+            (sse, "2026-12-13"), (bse, "2026-11-13"),
+        ])
+        self.assertEqual(fetcher.browser.listing_stop_reason, "window_covered")
+        self.assertIsNone(error)
+
     def test_boundary_day_uses_detail_publication_metadata_in_separate_browser(self):
         fetcher, feed = self.fetcher()
         today = article("c7664861", "2026-10-14", "边界日期的公告")
@@ -133,7 +455,7 @@ class ListingTraversalTests(unittest.TestCase):
             patch.object(fetcher.browser, "_listing_page", return_value=listing(1, [recent], has_next=True)),
             patch.object(fetcher.browser, "_listing_snapshot", return_value=listing(2, [recent], has_next=True)),
             patch.object(fetcher.browser, "_navigate") as advance,
-            patch("trendradar.crawler.rss.browser.time.sleep"),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
         ):
             items, error = fetcher.fetch_feed(feed, now=NOW)
 

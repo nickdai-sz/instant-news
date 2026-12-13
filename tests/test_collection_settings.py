@@ -163,14 +163,16 @@ class CollectionSettingsTests(unittest.TestCase):
         self.assertIn("@max_visits:4", self.queries.read_text())
         self.assertEqual(read_settings(self.config)["search_topics"][0]["max_visits"], 4)
 
-    def test_website_frequency_can_be_set_and_cleared_without_touching_rules(self):
+    def test_website_frequency_can_be_set_and_cleared_with_generic_collection(self):
         catalog = self.path / "channels.json"
         catalog.write_text('{"version": 1, "channels": []}')
-        site = {"kind": "website", "name": "Site", "url": "https://example.org/news", "article_path": "/news/.+"}
+        site = {"kind": "website", "name": "Site", "url": "https://example.org/news"}
+        with self.assertRaisesRegex(ValueError, "通用采集"):
+            change_channel(catalog, "add", payload={**site, "article_path": "/news/.+"})
         item = change_channel(catalog, "add", payload={**site, "frequency": "6h"})
         self.assertEqual(item["frequency"], "6h")
         item = change_channel(catalog, "frequency", item["id"], {"frequency": None})
         self.assertIsNone(item["frequency"])
         stored = load_channels(catalog)[0]
-        self.assertEqual(stored["article_path"], site["article_path"])
+        self.assertEqual(stored["url"], site["url"])
         self.assertNotIn("frequency", stored)

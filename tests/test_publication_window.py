@@ -3,15 +3,16 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from zoneinfo import ZoneInfo
 
 from trendradar.core.publication_window import PublicationWindow
+from trendradar.crawler.agent_browser import AgentBrowser
+from trendradar.crawler.agent_browser.listing_window import publication_position
+from trendradar.crawler.agent_browser.pagination import _standard_next_page
+from trendradar.crawler.agent_browser.website import parse_article_with_reason
 from trendradar.crawler.rss import RSSFeedConfig, RSSFetcher
-from trendradar.crawler.rss.browser import AgentBrowser, _standard_next_page
-from trendradar.crawler.rss.listing_window import publication_position
 from trendradar.crawler.rss.parser import ParsedRSSItem
-from trendradar.crawler.rss.website import parse_article_with_reason
 from trendradar.crawler.search import WebSearchFetcher
 from trendradar.crawler.search.base import SearchTopicConfig
 from trendradar.storage.base import SearchItem
@@ -85,7 +86,7 @@ class PublicationWindowTests(unittest.TestCase):
             browser, "_listing_snapshot", side_effect=[
                 {"url": feed.url, "html": navigation}, {"url": feed.url, "html": navigation + entry},
             ],
-        ), patch("trendradar.crawler.rss.browser.time.sleep"):
+        ), patch("trendradar.crawler.agent_browser.website_collection.time.sleep"):
             articles = browser.fetch(feed, window=PublicationWindow.recent(1, NOW))
         self.assertEqual([(item.url, item.content) for item in articles], [(base + "/news/recent", "正文")])
 
@@ -178,10 +179,10 @@ class PublicationWindowTests(unittest.TestCase):
             patch.object(browser, "_listing_snapshot", return_value=page),
             patch.object(browser, "_page", return_value=(base + "/news/one", article)),
             patch.object(browser, "_run") as run,
-            patch("trendradar.crawler.rss.browser.time.sleep"),
+            patch("trendradar.crawler.agent_browser.website_collection.time.sleep"),
         ):
             items, error = fetcher.fetch_feed(feed, now=NOW)
-        run.assert_called_once_with("click", "#next")
+        self.assertEqual(run.call_args_list, [call("scrollintoview", "#next"), call("click", "#next")])
         self.assertEqual([item.url for item in items], [base + "/news/one"])
         self.assertEqual(error, "翻页后未发现新文章链接")
 

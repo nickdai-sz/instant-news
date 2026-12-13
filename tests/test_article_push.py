@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from trendradar.crawler.agent_browser.website import parse_article
 from trendradar.crawler.rss.parser import RSSParser
-from trendradar.crawler.rss.website import parse_article
 from trendradar.storage.base import RSSData, RSSItem, SearchData, SearchItem
 from trendradar.storage.local import LocalStorageBackend
 from trendradar.utils.article import article_payload, format_article_text

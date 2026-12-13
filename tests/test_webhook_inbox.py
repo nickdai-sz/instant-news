@@ -251,6 +251,29 @@ class InboxDedupTests(unittest.TestCase):
         self.assertNotIn("旧摘要", visible)
         self.assertNotIn("其他标题", visible)
 
+    def test_website_report_keeps_distinct_urls_and_marks_website_provenance(self):
+        inbox = Inbox(self.path)
+        content = (
+            "📰 **网页采集** (共 3 条)\n"
+            "📌 [1/1] **披露来源** : 3 条\n\n"
+            "  1. [披露来源] 🆕 [披露文件](https://example.org/one.pdf)\n"
+            "  2. [披露来源] 🆕 [披露文件](https://example.org/two.pdf)\n"
+            "  3. [披露来源] [重复通知](https://example.org/one.pdf?utm_source=mailer)\n"
+            "📰 **RSS 订阅统计** (共 2 条)\n"
+            "  1. [披露文件](https://example.org/feed/one)\n"
+            "  2. [披露文件](https://example.org/feed/two)\n"
+        )
+
+        self.assertEqual(inbox.save("增量更新", content), (1, 3, 2))
+        self.assertEqual(inbox.save("增量更新", content), (None, 0, 5))
+        receipt = inbox.search("", 1)["items"][0]
+        lines = receipt["content"].split("\n")
+        annotated = [(badge["method"], lines[badge["line"]]) for badge in receipt["article_badges"]]
+        self.assertEqual([method for method, _ in annotated], ["website", "website", "rss"])
+        self.assertEqual([line.split("https://example.org/")[1] for _, line in annotated], [
+            "one.pdf)", "two.pdf)", "feed/one)",
+        ])
+
     def test_history_is_indexed_and_hidden_without_deleting_original_receipts(self):
         original = "  1. [电网：升级](https://example.org/one)\n"
         duplicate = "  1. [电网升级](https://other.org/two)\n"

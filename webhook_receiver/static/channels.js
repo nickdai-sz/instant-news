@@ -75,7 +75,6 @@ const nameInput = document.querySelector('#channel-name');
 const rssUrlInput = document.querySelector('#channel-rss-url');
 const rssMaxInput = document.querySelector('#channel-rss-max');
 const urlInput = document.querySelector('#channel-url');
-const articlePathInput = document.querySelector('#channel-article-path');
 const channelQueries = document.querySelector('#channel-queries');
 const channelMaxVisits = document.querySelector('#channel-max-visits');
 const channelLookbackDays = document.querySelector('#channel-lookback-days');
@@ -431,6 +430,7 @@ function createManualTaskRow(task) {
     details.push(`搜索 ${queryCount} 个关键词`);
   }
   if (Number.isInteger(task.items)) details.push(`结果 ${task.items} 条`);
+  if (task.stop_reason === 'window_covered_inferred') details.push('根据已读日期顺序提前停止');
   if (details.length) {
     const progress = document.createElement('p');
     progress.className = 'collection-task-detail';
@@ -1324,7 +1324,6 @@ form.addEventListener('submit', event => {
     if (rssMaxInput.value !== '') data.max_items = Number(rssMaxInput.value);
   } else if (data.kind === 'website') {
     data.url = urlInput.value.trim();
-    if (articlePathInput.value.trim()) data.article_path = articlePathInput.value.trim();
   } else {
     data.queries = channelQueries.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   }

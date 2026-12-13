@@ -1376,7 +1376,7 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 本机的 [渠道清单](http://127.0.0.1:8765/channels) 管理 RSS、Agent Browser 和联网搜索。筛选后的列表每页显示 20 个渠道。RSS 和网站来源保存在 [`config/channels.json`](config/channels.json)。联网搜索主题保存在 [`config/search_queries.txt`](config/search_queries.txt)，由 `web_search.enabled` 统一启用。采集程序每轮重新读取配置，修改已有来源时请保留 `id`。
 
-「新增渠道」按接入方式显示配置字段。RSS 填订阅地址。Agent Browser 填发布列表地址，可以指定文章路径。联网搜索按行填写搜索词。三种渠道都可以设置采集频率和文章时效。RSS 和网站来源默认启用，可在清单中停用。
+「新增渠道」按接入方式显示配置字段。RSS 填订阅地址。Agent Browser 填发布列表地址。联网搜索按行填写搜索词。三种渠道都可以设置采集频率和文章时效。RSS 和网站来源默认启用，可在清单中停用。
 
 渠道清单的 Select 和 Combobox 使用 shadcn/ui。修改组件后，在 `webhook_receiver/controls` 运行 `npm ci && npm run build` 更新静态资源。本地收件箱直接加载构建产物。
 
@@ -1386,9 +1386,11 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 采集期间，右上角按钮会切换为「停止采集」。点击会停止当前手动采集，并跳过等待执行的任务。进度面板会保留本轮的已完成项及停止状态。采集完成后统一推送，提前停止时，本轮尚未推送的结果可能未进入收件箱。
 
-Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。程序先在当前页读取标题、同站原文链接和公开发布时间，再按时间范围收录。列表日期缺失或无法验证时，按需打开详情页。未标明时区的时间戳默认使用全局 `app.timezone`，可通过 `article_timezone` 指定源站时区。可以用 `article_path` 限定文章路径，或用 `article_date_format` 指定日期格式。
+Agent Browser 渠道使用 `kind: website`，`url` 填官网发布列表。定时和手动采集共用页面结构识别，自动将列表行中的原文链接、标题和公开日期对应起来。列表日期不明确时可回查同站详情。发布行明确给出日期的文档保留文件链接与原日期，即使文件由不同域名托管。网页结果按来源直接进入报告，标题和正文用于展示。
 
-需要限定网页结构时，可在渠道清单文件填写 `listing_scope_selector`、`listing_item_selector`、`listing_date_selector` 和 `next_page_selector`。日期选择器在单条文章的区域内查找公开发布时间。已确认列表及后续分页均按公开时间从新到旧排列时，可以设置 `listing_newest_first: true`。读到早于窗口起点的文章后，采集即可结束。顺序无法确认时，程序会查到末页或达到访问上限。每次翻页后核对新文章链接。无法确认分页控件时，可使用现有 AI 配置协助识别。访问受限、翻页失败或达到额度后，已取得的结果会保留，日志会标明采集不完整的原因。设置 `max_items` 时，该值限制通过时效筛选后保留的条数。
+每页读取后立即按发布时间判断是否收录和继续翻页。发布者声明按发布时间降序，且实际顺序与声明一致时，跨过日期起点即可停止。页面没有排序声明时，至少比较两页各自新增的普通记录，确认日期跨页下降且当前页的新增普通记录全部早于日期起点，才按所观察的顺序提前停止。用于推断的每页至少有两条这样的记录。置顶条目正常判断是否收录，重复链接和置顶条目不参与排序判断。发布行缺失、日期缺失或顺序颠倒时继续核对后续页。手动采集进度会显示按观察顺序提前停止的原因。
+
+多个列表无法区分或分页有歧义时，可由配置的模型从页面上已经观察到的候选项中选择。访问受限、翻页失败、范围无法确认或用完访问额度时，保留已核实结果并报告采集不完整的原因。
 
 RSS/Atom 使用订阅源提供的文章字段，JSON Feed 使用 `content_text` 或 `content_html`。联网搜索通过 `web_search.need_content` 请求正文，推送内容取决于搜索引擎返回的字段。
 
@@ -1398,9 +1400,9 @@ RSS/Atom 使用订阅源提供的文章字段，JSON Feed 使用 `content_text` 
 python -m trendradar --collect-website 'https://example.org/news/' --days 3 > articles.json
 ```
 
-`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。URL 匹配现有网站渠道时，命令默认使用该渠道的列表规则，显式参数优先。可以用 `--article-path` 或 `--listing-selector` 限定栏目，用 `--listing-item-selector` 和 `--listing-date-selector` 指定列表条目及其日期位置，用 `--next-page-selector` 指定翻页控件。已验证列表按公开时间从新到旧排列时使用 `--listing-newest-first`。可用 `--no-listing-newest-first` 覆盖渠道的排序设置。
+`--days 1` 采集今天，`--days 3` 包含今天和前两个自然日，按 `app.timezone` 划定范围。临时导出默认使用通用识别。排查特定页面时，可以用 `--article-path` 或 `--listing-selector` 限定栏目，用 `--listing-item-selector` 和 `--listing-date-selector` 指定条目位置，用 `--next-page-selector` 指定翻页控件。需要核实完整范围时可用 `--no-listing-newest-first` 关闭排序推断。已独立验证公开日期降序的页面可用 `--listing-newest-first` 声明该顺序。
 
-JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete` 标明是否完成指定时间范围，`listing_exhausted` 标明是否读到列表末页，`stop_reason` 记录停止原因。遇到访问额度、模型判断、翻页或发布时间核验问题时，命令保留已取得的文章，在 `errors` 中记录原因并以非零状态退出。
+JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete` 标明时间范围是否已核实，`listing_exhausted` 标明是否读到列表末页，`stop_reason` 记录停止原因。按观察顺序早停时保留已取得的文章，并输出 `window_covered_inferred` 和 `complete: false`。时间范围未核实时，命令以非零状态退出。访问额度、模型判断、翻页和发布时间核验问题记录在 `errors` 中。
 
 需要导出正文及可识别的作者、附件时，添加 `--include-content`，并配置 AI 模型。`--published-selector` 和 `--content-selector` 用于指定详情页上的发布时间和正文位置，提供任一参数也会启用正文导出。可用 `--article-date-format` 指定站点日期格式，用 `--article-timezone` 指定源站时区。
 
@@ -1412,7 +1414,7 @@ JSON 的 `articles` 包含标题、公开发布时间和原文链接。`complete
 
 每次手动或定时采集从零计数。Agent Browser 按打开列表、翻页和打开详情的操作计数，RSS 和联网搜索按程序向订阅源或搜索服务实际发起的 HTTP 请求计数。相关重试计入同一次上限。达到上限后结束当前渠道，保存已经取得的结果，并继续执行其他渠道。渠道清单显示最近一次的访问次数和上限，采集日志记录每次运行的统计。网站临时导出可通过 `--max-visits` 指定上限，JSON 的 `visit_stats` 记录本次用量。
 
-文章时效以正整数天数设置，全局默认 1 天，保存在 `collection.default_lookback_days`。在单个渠道的采集设置中，留空时继承全局时效。采集开始时固定时间窗口，起点为开始时刻往前推 N×24 小时。只有原始发布时间落在窗口内的文章才收录，起点和开始时刻都包含在窗口内。RSS 和联网搜索的日期值按来源时区该日零时计算。网页列表的日期值保留原始精度，涉及滚动窗口边界时会尝试核对具体时间。RSS 和网站的覆盖值保存为 `lookback_days`，联网搜索主题的覆盖值保存为 `@lookback_days:1`。
+文章时效以正整数天数设置，全局默认 1 天，保存在 `collection.default_lookback_days`。在单个渠道的采集设置中，留空时继承全局时效。采集开始时固定时间窗口，起点为开始时刻往前推 N×24 小时。只有原始发布时间落在窗口内的文章才收录，起点和开始时刻都包含在窗口内。RSS 和联网搜索的日期值按来源时区该日零时计算。网页列表日期保留原始精度，普通文章涉及滚动窗口边界时会尝试核对具体时间。只提供公开披露日期的文档按来源时区的自然日判断，包含起止日期。RSS 和网站的覆盖值保存为 `lookback_days`，联网搜索主题的覆盖值保存为 `@lookback_days:1`。
 
 DeepSeek 凭证可通过 `AI_API_KEY` 或 `ai.api_key_file` 配置。凭证文件使用 `0600` 权限，并保存在 Git 忽略的本地目录中。
 

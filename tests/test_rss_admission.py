@@ -6,13 +6,13 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from trendradar.crawler.rss.admission import admit_articles, publication_state
-from trendradar.crawler.rss.browser import AgentBrowser, BrowserError, RestrictedPage
-from trendradar.crawler.rss.fetcher import RSSFeedConfig, RSSFetcher
-from trendradar.crawler.rss.parser import RSSParser
-from trendradar.crawler.rss.website import (
+from trendradar.crawler.agent_browser import AgentBrowser, BrowserError, RestrictedPage
+from trendradar.crawler.agent_browser.website import (
     discover_article_urls, extract_url_date, parse_article, parse_article_with_reason,
 )
+from trendradar.crawler.rss.admission import admit_articles, publication_state
+from trendradar.crawler.rss.fetcher import RSSFeedConfig, RSSFetcher
+from trendradar.crawler.rss.parser import RSSParser
 from trendradar.storage.base import RSSData, RSSItem
 from trendradar.utils.time import format_iso_time_friendly
 
@@ -260,7 +260,7 @@ class PublicationDateTests(unittest.TestCase):
             BrowserError("Navigation failed: net::ERR_NETWORK_CHANGED"),
             {"url": "https://www.example.org/news/"},
             {"result": json.dumps({"url": "https://www.example.org/news/", "title": "News", "status": 200, "html": "<html/>"})},
-        ]), patch("trendradar.crawler.rss.browser.time.sleep"):
+        ]), patch("trendradar.crawler.agent_browser.browser.time.sleep"):
             final_url, html = browser._page("https://example.org/news/")
         self.assertEqual((final_url, html), ("https://www.example.org/news/", "<html/>"))
 

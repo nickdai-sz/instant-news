@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Callable
 from trendradar.report.formatter import format_title_for_platform
 from trendradar.report.helpers import clean_title, format_rank_display, html_escape
 from trendradar.utils.time import DEFAULT_TIMEZONE, format_iso_time_friendly, convert_time_for_display
+from trendradar.report.website import with_website_region
 from trendradar.notification.batch import truncate_at_line_boundary
 
 
@@ -189,6 +190,9 @@ def split_content_into_batches(
     """
     if region_order is None:
         region_order = DEFAULT_REGION_ORDER
+    website_items = report_data.get("website_items") or []
+    if website_items:
+        region_order = with_website_region(region_order)
     # 合并批次大小配置
     sizes = {**DEFAULT_BATCH_SIZES, **(batch_sizes or {})}
 
@@ -212,6 +216,8 @@ def split_content_into_batches(
     # 累加 RSS 条目数
     if rss_items:
         total_titles += sum(stat.get("count", 0) for stat in rss_items)
+    website_count = sum(group["count"] for group in website_items)
+    total_titles += website_count
 
     # 累加联网搜索条目数
     search_items_count = 0
@@ -277,6 +283,8 @@ def split_content_into_batches(
     if rss_source_total > 0:
         rss_info = f"{b_s}RSS：{b_e} {rss_matched}/{rss_total_items}（源 {rss_source_success}/{rss_source_total}）"
         base_header += f"{rss_info}\n"
+    if website_count:
+        base_header += f"{b_s}网页采集：{b_e} {website_count} 条\n"
 
     # 3.5. 联网搜索
     if search_topic_total > 0 or search_items:
@@ -398,6 +406,7 @@ def split_content_into_batches(
         and not report_data["failed_ids"]
         and not ai_content  # 有 AI 内容时不返回"暂无匹配"
         and not rss_items  # 有 RSS 内容时也不返回
+        and not website_items
         and not search_items  # 有联网搜索内容时也不返回
         and not (show_new_section and search_new_items)  # 有联网搜索新增内容时也不返回
         and not standalone_data  # 有独立展示区数据时也不返回
@@ -894,14 +903,13 @@ def split_content_into_batches(
         )
 
     # 定义处理 RSS 统计的函数
-    def process_rss_stats_wrapper(current_batch, current_batch_has_content, batches, add_separator=True):
-        """处理 RSS 统计"""
-        if not rss_items:
+    def process_feed_stats_wrapper(items, section_title, current_batch, current_batch_has_content, batches, add_separator):
+        if not items:
             return current_batch, current_batch_has_content, batches
         return _process_rss_stats_section(
-            rss_items, format_type, feishu_separator, base_header, base_footer,
+            items, format_type, feishu_separator, base_header, base_footer,
             max_bytes, current_batch, current_batch_has_content, batches, timezone,
-            add_separator
+            add_separator, section_title,
         )
 
     # 定义处理 RSS 新增的函数
@@ -957,9 +965,10 @@ def split_content_into_batches(
             current_batch, current_batch_has_content, batches = process_stats_section(
                 current_batch, current_batch_has_content, batches, add_separator
             )
-        elif region == "rss":
-            # 处理 RSS 统计
-            current_batch, current_batch_has_content, batches = process_rss_stats_wrapper(
+        elif region in {"rss", "website"}:
+            items, section_title = (rss_items, "RSS 订阅统计") if region == "rss" else (website_items, "网页采集")
+            current_batch, current_batch_has_content, batches = process_feed_stats_wrapper(
+                items, section_title,
                 current_batch, current_batch_has_content, batches, add_separator
             )
         elif region == "web_search":
@@ -1084,6 +1093,7 @@ def _process_rss_stats_section(
     batches: List[str],
     timezone: str = DEFAULT_TIMEZONE,
     add_separator: bool = True,
+    section_title: str = "RSS 订阅统计",
 ) -> tuple:
     """处理 RSS 统计区块（按关键词分组，与热榜统计格式一致）
 
@@ -1116,29 +1126,29 @@ def _process_rss_stats_section(
     if add_separator and current_batch_has_content:
         # 需要添加分割线
         if format_type == "feishu":
-            rss_header = f"\n{feishu_separator}\n\n📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"\n{feishu_separator}\n\n📰 **{section_title}** (共 {total_items} 条)\n\n"
         elif format_type == "dingtalk":
-            rss_header = f"\n---\n\n📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"\n---\n\n📰 **{section_title}** (共 {total_items} 条)\n\n"
         elif format_type in ("wework", "bark"):
-            rss_header = f"\n\n\n\n📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"\n\n\n\n📰 **{section_title}** (共 {total_items} 条)\n\n"
         elif format_type == "telegram":
-            rss_header = f"\n\n📰 RSS 订阅统计 (共 {total_items} 条)\n\n"
+            rss_header = f"\n\n📰 {section_title} (共 {total_items} 条)\n\n"
         elif format_type == "slack":
-            rss_header = f"\n\n📰 *RSS 订阅统计* (共 {total_items} 条)\n\n"
+            rss_header = f"\n\n📰 *{section_title}* (共 {total_items} 条)\n\n"
         else:
-            rss_header = f"\n\n📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"\n\n📰 **{section_title}** (共 {total_items} 条)\n\n"
     else:
         # 不需要分割线（第一个区域）
         if format_type == "feishu":
-            rss_header = f"📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"📰 **{section_title}** (共 {total_items} 条)\n\n"
         elif format_type == "dingtalk":
-            rss_header = f"📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"📰 **{section_title}** (共 {total_items} 条)\n\n"
         elif format_type == "telegram":
-            rss_header = f"📰 RSS 订阅统计 (共 {total_items} 条)\n\n"
+            rss_header = f"📰 {section_title} (共 {total_items} 条)\n\n"
         elif format_type == "slack":
-            rss_header = f"📰 *RSS 订阅统计* (共 {total_items} 条)\n\n"
+            rss_header = f"📰 *{section_title}* (共 {total_items} 条)\n\n"
         else:
-            rss_header = f"📰 **RSS 订阅统计** (共 {total_items} 条)\n\n"
+            rss_header = f"📰 **{section_title}** (共 {total_items} 条)\n\n"
 
     # 添加 RSS 标题
     test_content = current_batch + rss_header
