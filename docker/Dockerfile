@@ -61,6 +61,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY trendradar/crawler/agent_browser/runtime/pyproject.toml trendradar/crawler/agent_browser/runtime/uv.lock ./trendradar/crawler/agent_browser/runtime/
 RUN --mount=type=cache,target=/root/.cache/uv \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
+    printf 'Acquire::Retries "3";\n' > /etc/apt/apt.conf.d/80-retries && \
+    apt-get update && apt-get install -y --no-install-recommends libatomic1 && \
     uv sync --project trendradar/crawler/agent_browser/runtime --locked --no-dev && \
     uv run --project trendradar/crawler/agent_browser/runtime --locked --no-dev python -m playwright install --with-deps chromium && \
     rm -rf /var/lib/apt/lists/*
@@ -68,6 +71,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # 再复制项目代码并安装项目本身
 COPY docker/manage.py .
 COPY trendradar/ ./trendradar/
+COPY mcp_server/ ./mcp_server/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
 
@@ -86,3 +90,8 @@ ENV PYTHONUNBUFFERED=1 \
     FREQUENCY_WORDS_PATH=/app/config/frequency_words.txt
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+COPY config/ ./config/
+COPY webhook_receiver/*.py ./webhook_receiver/
+COPY webhook_receiver/static/ ./webhook_receiver/static/
+COPY deploy/collect.crontab ./collect.crontab

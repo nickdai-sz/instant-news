@@ -1,0 +1,134 @@
+name: TrendRadar CI/CD
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - name: 测试 Python 与部署脚本
+        run: |
+          uv run --python 3.12 --locked --with pytest==8.4.2 python -B -m pytest -q
+          bash -n deploy/release.sh
+          shellcheck deploy/release.sh
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment:
+      name: production
+      url: https://radar.mantisn.site
+    concurrency:
+      group: trendradar-production
+      queue: max
+    env:
+      DEPLOY_TARGET: ubuntu@43.142.79.157
+      TRENDRADAR_IMAGE: trendradar:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 验证 HTTPS 入口
+        run: |
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)" = 401
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST https://radar.mantisn.site/webhook)" = 404
+
+      - uses: docker/setup-buildx-action@v4
+      - name: 构建生产镜像
+        uses: docker/build-push-action@v6
+        with:
+          file: docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.TRENDRADAR_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 启动并验证镜像
+        run: |
+          export RADAR_ENV_FILE="$RUNNER_TEMP/trendradar.env"
+          touch "$RADAR_ENV_FILE"
+          compose=(docker compose -p trendradar-smoke -f deploy/compose.yml)
+          trap '"${compose[@]}" down --volumes' EXIT
+          "${compose[@]}" up --detach --wait --wait-timeout 90 inbox
+          "${compose[@]}" run --rm --no-deps scheduler -test /app/collect.crontab
+          test "$("${compose[@]}" exec -T inbox date +%z)" = +0800
+          "${compose[@]}" exec -T inbox \
+            trendradar/crawler/agent_browser/runtime/.venv/bin/python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              browser = playwright.chromium.launch()
+              try:
+                  page = browser.new_page()
+                  page.goto("http://127.0.0.1:8765/channels")
+                  assert page.locator("h1").is_visible()
+              finally:
+                  browser.close()
+          PY
+          endpoint=http://127.0.0.1:18765
+          public=(-H 'Host: radar.mantisn.site')
+          loopback=(-H 'Host: 127.0.0.1:8765')
+          json=(-H 'Content-Type: application/json')
+          status=(-sS -o /dev/null -w '%{http_code}')
+          curl -fsS "${public[@]}" "$endpoint/channels" >/dev/null
+          test "$(curl "${status[@]}" "${public[@]}" "${json[@]}" -d '{}' \
+            -H 'Origin: https://radar.mantisn.site' "$endpoint/api/v1/collection/run")" = 400
+          test "$(curl "${status[@]}" "${public[@]}" "${json[@]}" -d '{}' \
+            -H 'Origin: https://example.com' "$endpoint/api/v1/collection/run")" = 403
+          test "$(curl "${status[@]}" "${public[@]}" -d '{}' "$endpoint/webhook")" = 404
+          test "$(curl "${status[@]}" "${loopback[@]}" "${json[@]}" \
+            -d '{"title":"CI delivery","content":"CI delivery"}' "$endpoint/webhook")" = 201
+          curl -fsS "${loopback[@]}" "$endpoint/api/deliveries" | grep -F 'CI delivery' >/dev/null
+
+      - name: 发布到服务器
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [[ -z "$DEPLOY_SSH_KEY" ]]; then
+            echo '::error::production 环境缺少 DEPLOY_SSH_KEY'
+            exit 1
+          fi
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$keys/key"
+          unset DEPLOY_SSH_KEY
+          printf '%s\n' '43.142.79.157 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOrZ7Zmnqn1L90XbvabCpGcHjLMuVeacSctFFAyaf2Uw' > "$keys/known_hosts"
+          remote=(ssh -i "$keys/key" -o "UserKnownHostsFile=$keys/known_hosts"
+            -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes -o ServerAliveInterval=20 "$DEPLOY_TARGET")
+
+          test "$("${remote[@]}" uname -m)" = x86_64
+          "${remote[@]}" 'test -w /opt/trendradar && test -f /opt/trendradar/app.env && sudo -n docker compose version'
+          docker image save "$TRENDRADAR_IMAGE" | gzip -1 | "${remote[@]}" 'sudo -n docker image load'
+          release="/opt/trendradar/releases/$GITHUB_SHA"
+          upload="mkdir -p $release && tar -xf - -C $release"
+          tar -C deploy -cf - compose.yml release.sh | "${remote[@]}" "$upload"
+
+          latest=$(git ls-remote --exit-code origin refs/heads/master | cut -f 1)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "master 已更新，本次跳过发布。"
+            exit 0
+          fi
+          activate="bash $release/release.sh $GITHUB_SHA"
+          "${remote[@]}" "$activate"

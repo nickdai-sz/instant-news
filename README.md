@@ -1366,6 +1366,8 @@ GENERIC_WEBHOOK_URL=http://127.0.0.1:8765/webhook uv run python -m trendradar
 
 收件箱支持 `--port` 和 `--db`。更改端口时，请同时更新 `GENERIC_WEBHOOK_URL`。
 
+服务器部署与 GitHub Actions 发布流程见 [TrendRadar 生产部署](deploy/README.md)。
+
 本地能源部署使用 macOS `launchd`。每天 23:45（北京时间）执行完整采集，并另用 `python -m trendradar --collect-rss-scheduled` 每 15 分钟检查 RSS 是否到期。RSS 默认每隔 1 小时采集一次，网页和联网搜索仍在每日完整批次执行。程序每轮重新读取渠道配置，再按发布时间收录文章。
 
 ##### 能源资讯渠道

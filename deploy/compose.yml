@@ -1,0 +1,43 @@
+x-runtime: &runtime
+  image: ${TRENDRADAR_IMAGE:?set TRENDRADAR_IMAGE}
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+  env_file: ${RADAR_ENV_FILE:-/opt/trendradar/app.env}
+  environment:
+    TZ: Asia/Shanghai
+    LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+    GENERIC_WEBHOOK_URL: http://127.0.0.1:8765/webhook
+  volumes:
+    - config:/app/config
+    - output:/app/output
+
+services:
+  inbox:
+    <<: *runtime
+    entrypoint: [python, -B, -m, webhook_receiver]
+    command: [--bind, 0.0.0.0, --public-host, radar.mantisn.site]
+    ports:
+      - '127.0.0.1:18765:8765'
+    shm_size: 256mb
+    healthcheck:
+      test: [CMD, python, -c, 'from urllib.request import urlopen; [urlopen("http://127.0.0.1:8765" + path, timeout=3).close() for path in ("/api/deliveries", "/api/v1/channels")]']
+      interval: 10s
+      timeout: 8s
+      retries: 5
+      start_period: 10s
+
+  scheduler:
+    <<: *runtime
+    entrypoint: [/usr/local/bin/supercronic]
+    command: [-passthrough-logs, /app/collect.crontab]
+    network_mode: service:inbox
+    depends_on:
+      inbox:
+        condition: service_healthy
+        restart: true
+    shm_size: 256mb
+
+volumes:
+  config:
+  output:

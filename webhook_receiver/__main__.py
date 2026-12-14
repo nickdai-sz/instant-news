@@ -128,12 +128,16 @@ class Inbox:
 
 
 class InboxServer(ThreadingHTTPServer):
-    def __init__(self, port: int, inbox: Inbox, channels: Path = DEFAULT_CHANNELS, config: Path | None = None):
+    def __init__(
+        self, port: int, inbox: Inbox, channels: Path = DEFAULT_CHANNELS, config: Path | None = None,
+        *, bind: str = "127.0.0.1", public_host: str = "",
+    ):
         self.inbox = inbox
         self.channels = channels.resolve()
         self.config = (config or Path(os.environ.get("CONFIG_PATH", "config/config.yaml"))).resolve()
         self.manual_collection = ManualCollection(self.config, self.inbox.path.parent)
-        super().__init__(("127.0.0.1", port), InboxHandler)
+        self.public_host = public_host.lower()
+        super().__init__((bind, port), InboxHandler)
 
 
 class InboxHandler(BaseHTTPRequestHandler):
@@ -156,9 +160,11 @@ class InboxHandler(BaseHTTPRequestHandler):
     def _json(self, status: HTTPStatus, value: dict) -> None:
         self._send(status, "application/json; charset=utf-8", json.dumps(value, ensure_ascii=False).encode())
 
-    def _local_host(self) -> bool:
+    def _allowed_host(self) -> bool:
         port = self.server.server_port
         host = self.headers.get("Host", "").lower()
+        if self.server.public_host and host == self.server.public_host:
+            return True
         if host in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return True
         if port == 80 and host in ("127.0.0.1", "localhost"):
@@ -171,7 +177,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "暂时无法访问 SQLite"})
 
     def do_GET(self) -> None:
-        if not self._local_host():
+        if not self._allowed_host():
             return
         path, _, query = self.path.partition("?")
         if path in STATIC_ROUTES:
@@ -226,7 +232,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.OK, result)
 
     def do_POST(self) -> None:
-        if not self._local_host():
+        if not self._allowed_host():
             return
         path = self.path.partition("?")[0]
         if path == CHANNELS_API:
@@ -238,14 +244,14 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == STOP_COLLECTION_API:
             self._stop_collection()
             return
-        if path != "/webhook":
+        if path != "/webhook" or self.headers.get("Host", "").lower() == self.server.public_host:
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
             return
         self._receive_delivery()
 
     def do_PATCH(self) -> None:
         if self.path.partition("?")[0] == COLLECTION_API:
-            if self._local_host():
+            if self._allowed_host():
                 self._collection_settings(update=True)
             return
         self._change_channel_by_id("edit")
@@ -253,7 +259,7 @@ class InboxHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         path = self.path.partition("?")[0]
         if path.startswith(SEARCH_TOPICS_API):
-            if not self._local_host():
+            if not self._allowed_host():
                 return
             topic_id = path.removeprefix(SEARCH_TOPICS_API)
             if not topic_id or "/" in topic_id:
@@ -264,7 +270,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._change_channel_by_id("delete")
 
     def _change_channel_by_id(self, operation: str) -> None:
-        if not self._local_host():
+        if not self._allowed_host():
             return
         prefix = CHANNELS_API + "/"
         path = self.path.partition("?")[0]
@@ -275,8 +281,10 @@ class InboxHandler(BaseHTTPRequestHandler):
 
     def _allow_local_edit(self) -> bool:
         origin = self.headers.get("Origin")
-        if origin and origin != f"http://{self.headers.get('Host', '').lower()}":
-            self._json(HTTPStatus.FORBIDDEN, {"error": "请从本机渠道清单页面更改配置"})
+        host = self.headers.get("Host", "").lower()
+        scheme = "https" if host == self.server.public_host else "http"
+        if origin and origin != f"{scheme}://{host}":
+            self._json(HTTPStatus.FORBIDDEN, {"error": "请从渠道清单页面更改配置"})
             return False
         return True
 
@@ -507,7 +515,9 @@ class InboxHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="TrendRadar 本地 Webhook 收件箱")
+    parser.add_argument("--bind", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="本机端口（默认 8765）")
+    parser.add_argument("--public-host", default="", help="可信 HTTPS 反向代理的域名")
     parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="SQLite 文件路径")
     parser.add_argument("--channels", type=Path, default=DEFAULT_CHANNELS, help="渠道清单文件路径")
     parser.add_argument("--config", type=Path, help="主配置文件路径（默认沿用 CONFIG_PATH）")
@@ -515,8 +525,12 @@ def main() -> None:
     if not 1 <= args.port <= 65535:
         parser.error("端口须为 1 至 65535")
 
-    with InboxServer(args.port, Inbox(args.db, args.channels), args.channels, args.config) as server:
-        print(f"查询页面 http://127.0.0.1:{args.port}/", flush=True)
+    with InboxServer(
+        args.port, Inbox(args.db, args.channels), args.channels, args.config,
+        bind=args.bind, public_host=args.public_host,
+    ) as server:
+        address = f"https://{args.public_host}" if args.public_host else f"http://{args.bind}:{args.port}"
+        print(f"查询页面 {address}/", flush=True)
         print(f"SQLite 文件 {server.inbox.path}", flush=True)
         try:
             server.serve_forever()
