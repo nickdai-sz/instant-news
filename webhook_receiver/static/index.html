@@ -48,6 +48,7 @@
         </nav>
       </div>
       <div class="header-right">
+        <!-- SESSION_ACTION -->
         <button type="button" class="ui-btn" data-variant="ghost" data-size="icon" id="theme-toggle" aria-label="切换明暗主题" title="切换明暗主题">
           <svg class="ui-icon ui-icon-sm icon-moon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
@@ -64,8 +65,11 @@
   <main class="container page-main">
     <section class="page-header">
       <div class="page-title-group">
-        <h1 class="page-title">推送记录</h1>
-        <p class="page-description">查看已去重的本地 Webhook 推送批次、来源方式与原始正文。</p>
+        <h1 class="page-title">文章与推送</h1>
+        <div class="ui-tabs-list" role="group" aria-label="记录类型">
+          <button type="button" class="ui-tab" data-view="deliveries" aria-pressed="true">推送记录</button>
+          <button type="button" class="ui-tab" data-view="articles" aria-pressed="false">采集文章</button>
+        </div>
       </div>
       <div class="page-actions">
         <button type="button" class="ui-btn" data-variant="outline" data-size="sm" id="toggle-all" hidden>全部展开</button>

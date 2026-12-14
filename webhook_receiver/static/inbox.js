@@ -11,6 +11,7 @@ const resetSearch = document.querySelector('#reset-search');
 const refresh = document.querySelector('#refresh');
 const refreshIcon = document.querySelector('#refresh-icon');
 const toggleAllBtn = document.querySelector('#toggle-all');
+const viewButtons = document.querySelectorAll('[data-view]');
 const statusEl = document.querySelector('#status');
 const updatedEl = document.querySelector('#updated');
 const records = document.querySelector('#records');
@@ -53,7 +54,15 @@ const sectionMethods = new Map([
 
 let query = '';
 let request;
+let view = new URLSearchParams(window.location.search).get('view') === 'articles' ? 'articles' : 'deliveries';
 const renderPagination = mountPagination(document.querySelector('#pager'), loadResults);
+
+function updateView() {
+  const catalog = view === 'articles';
+  for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  keyword.placeholder = catalog ? '搜索文章标题、来源或正文…' : '搜索推送标题或正文关键词…';
+  records.setAttribute('aria-label', catalog ? '采集文章' : '推送记录');
+}
 
 function applyTheme(dark) {
   document.documentElement.classList.toggle('dark', dark);
@@ -380,6 +389,13 @@ function renderContent(record, item) {
 
   const summaryBadges = record.querySelector('.record-badges');
   for (const method of methods) summaryBadges.append(sourceBadge(method));
+  if (item.sources) {
+    const deliveryBadge = document.createElement('span');
+    deliveryBadge.className = 'ui-badge';
+    deliveryBadge.dataset.variant = 'secondary';
+    deliveryBadge.textContent = item.delivered ? '已入收件箱' : '暂无入箱记录';
+    summaryBadges.append(deliveryBadge);
+  }
 
   const countBadge = record.querySelector('.record-count');
   if (articleCount > 0) {
@@ -389,6 +405,11 @@ function renderContent(record, item) {
 
   const body = record.querySelector('.record-body');
   const rawPre = record.querySelector('.record-raw');
+  if (item.sources) {
+    const sources = document.createElement('p');
+    sources.textContent = '来源：' + item.sources.map(({method, source}) => `${methodLabels.get(method) || '未标注'} · ${source}`).join('、');
+    fragment.prepend(sources);
+  }
   body.replaceChildren(fragment);
   rawPre.textContent = item.content;
 
@@ -405,7 +426,7 @@ function renderContent(record, item) {
     try {
       await navigator.clipboard.writeText(item.content);
       copyBtn.textContent = '已复制';
-      showToast('已复制推送正文到剪贴板');
+      showToast('已复制正文到剪贴板');
       window.setTimeout(() => { copyBtn.textContent = '复制'; }, 1600);
     } catch {
       showToast('无法访问剪贴板，请切换原文后手动复制', 'destructive');
@@ -444,6 +465,7 @@ function syncSearchDecorations() {
 }
 
 function renderResults(data, term) {
+  const catalog = view === 'articles';
   const openIds = new Set(Array.from(records.querySelectorAll('details.record-card[open]'), item => item.dataset.id));
   const fragment = document.createDocumentFragment();
 
@@ -465,15 +487,16 @@ function renderResults(data, term) {
 
   statusEl.textContent = term
     ? `关键词「${term}」命中 ${data.total} 条记录`
-    : `共 ${data.total} 条推送记录`;
+    : `共 ${data.total} 条${catalog ? '采集文章' : '推送记录'}`;
   updatedEl.textContent = `刷新于 ${clockFmt.format(new Date())}`;
 
   empty.hidden = data.total !== 0;
   if (data.total === 0) {
-    emptyTitle.textContent = term ? '没有匹配的推送记录' : '暂无推送记录';
+    const label = catalog ? '采集文章' : '推送记录';
+    emptyTitle.textContent = term ? `没有匹配的${label}` : `暂无${label}`;
     emptyDesc.textContent = term
       ? `未找到包含「${term}」的标题或正文，请尝试其他关键词。`
-      : '收到新的 Webhook 推送后会自动显示在这里。';
+      : catalog ? '采集完成后，文章和来源会显示在这里。' : '收到新的 Webhook 推送后会自动显示在这里。';
     resetSearch.hidden = !term;
   }
 
@@ -498,7 +521,12 @@ async function loadResults(targetPage) {
   }
 
   try {
-    const response = await fetch(`/api/deliveries?${params}`, {signal: controller.signal});
+    const endpoint = view === 'articles' ? '/api/v1/articles' : '/api/deliveries';
+    const response = await fetch(`${endpoint}?${params}`, {signal: controller.signal});
+    if (response.status === 401) {
+      window.location.replace('/login');
+      return;
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (request === controller) renderResults(data, term);
@@ -507,7 +535,7 @@ async function loadResults(targetPage) {
     records.replaceChildren();
     statusEl.textContent = '读取失败，请点击「刷新记录」重试。';
     statusEl.setAttribute('data-error', '');
-    showToast('推送记录读取失败', 'destructive');
+    showToast('记录读取失败', 'destructive');
     renderPagination(1, 1, false);
     updateToggleAllLabel();
   } finally {
@@ -518,6 +546,21 @@ async function loadResults(targetPage) {
     }
   }
 }
+
+for (const button of viewButtons) {
+  button.addEventListener('click', () => {
+    if (view === button.dataset.view) return;
+    view = button.dataset.view;
+    const url = new URL(window.location.href);
+    if (view === 'articles') url.searchParams.set('view', view);
+    else url.searchParams.delete('view');
+    window.history.replaceState(null, '', url);
+    records.replaceChildren();
+    updateView();
+    loadResults(1);
+  });
+}
+updateView();
 
 form.addEventListener('submit', event => {
   event.preventDefault();

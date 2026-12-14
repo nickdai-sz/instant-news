@@ -13,7 +13,9 @@ import signal
 import sqlite3
 import sys
 import webbrowser
+from collections.abc import Iterable
 from contextlib import nullcontext, redirect_stdout
+from datetime import timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -29,6 +31,7 @@ from trendradar.crawler import DataFetcher
 from trendradar.crawler.source import website_channel_ids
 from trendradar.report.website import website_report_items
 from trendradar.storage import convert_crawl_results_to_news_data
+from trendradar.storage.articles import article_db_path, record_collection
 from trendradar.utils.time import DEFAULT_TIMEZONE, format_iso_time_friendly
 from trendradar.utils.article import article_payload
 from trendradar.notification.articles import send_article_webhooks
@@ -1183,21 +1186,22 @@ class NewsAnalyzer:
 
             # 保存到存储后端
             if self.storage_manager.save_rss_data(rss_data):
+                methods = {feed.id: "website" if feed.uses_browser else "rss" for feed in feeds}
+                records = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
+                self._record_collected_articles(
+                    (
+                        record["feed_id"], record["title"], record["url"], record["feed_name"],
+                        methods[record["feed_id"]], record["author"], record["summary"], record["content"],
+                        record["published_at"],
+                    )
+                    for record in records
+                )
                 if collection is not None:
                     collection.record_success(
                         set(rss_data.items) - set(rss_data.failed_ids), rss_data.date, rss_data.crawl_time,
                     )
                 print(f"[RSS] 数据已保存到存储后端")
 
-                if getattr(self, "_webhook_articles", None) is not None:
-                    methods = {feed.id: "website" if feed.uses_browser else "rss" for feed in feeds}
-                    records = self._convert_rss_items_to_list(rss_data.items, rss_data.id_to_name)
-                    for record in records:
-                        self._queue_webhook_article(
-                            record["title"], record["url"], record["feed_name"], methods[record["feed_id"]],
-                            record["author"], record["summary"], record["content"],
-                            published_at=record["published_at"],
-                        )
                 if manual or rss_only:
                     self._collection_failed |= bool(self._rss_source_failed)
                     return None, None, None, set()
@@ -1558,20 +1562,20 @@ class NewsAnalyzer:
             )
 
             if self.storage_manager.save_search_data(search_data):
+                self._record_collected_articles(
+                    (
+                        topic_id, item.title, item.url, item.site_name, "search", item.author,
+                        item.summary or item.snippet, item.content, item.published_at,
+                    )
+                    for topic_id, items in search_data.items.items()
+                    for item in items
+                )
                 if collection is not None:
                     collection.record_success(
                         set(search_data.items) - set(search_data.failed_ids), search_data.date, search_data.crawl_time,
                     )
                 print("[联网搜索] 数据已保存到存储后端")
 
-                if getattr(self, "_webhook_articles", None) is not None:
-                    for items in search_data.items.values():
-                        for item in items:
-                            self._queue_webhook_article(
-                                item.title, item.url, item.site_name, "search",
-                                item.author, item.summary or item.snippet, item.content,
-                                published_at=item.published_at,
-                            )
                 if manual:
                     self._collection_failed |= bool(self._search_topic_failed)
                     return None, None
@@ -2022,11 +2026,20 @@ class NewsAnalyzer:
         except (OSError, sqlite3.Error) as error:
             print(f"[访问] 无法保存本次统计：{error}")
 
-    def _queue_webhook_article(self, title, url, source, method, author, summary, content, *, published_at="") -> None:
-        try:
-            self._webhook_articles.append(article_payload(title, url, source, method, author, summary, content, published_at))
-        except ValueError:
-            print("[文章推送] 跳过缺少有效标题、链接或来源的文章")
+    def _record_collected_articles(self, entries: Iterable[tuple[str, ...]]) -> None:
+        records = []
+        for target_id, *fields in entries:
+            try:
+                records.append((target_id, article_payload(*fields)))
+            except ValueError:
+                print("[采集文章] 跳过缺少有效标题、链接或来源的文章")
+        if not records:
+            return
+
+        seen_at = self.ctx.get_time().astimezone(timezone.utc).isoformat(timespec="seconds")
+        record_collection(article_db_path(self.storage_manager.data_dir), records, seen_at)
+        if getattr(self, "_webhook_articles", None) is not None:
+            self._webhook_articles.extend(article for _, article in records)
 
     def _send_collected_articles(self) -> bool:
         config = self.ctx.config

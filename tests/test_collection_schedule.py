@@ -12,7 +12,9 @@ with patch.dict(os.environ, {"LITELLM_LOCAL_MODEL_COST_MAP": "True"}):
     from trendradar.core.collection_schedule import CollectionRun, collector_slot
     from trendradar.core.loader import load_collection_frequencies
     from trendradar.crawler.search.query_parser import parse_search_queries_content
-    from trendradar.storage.base import RSSData, RSSItem, SearchData
+    from trendradar.storage.articles import article_db_path
+    from trendradar.storage.base import RSSData, RSSItem, SearchData, SearchItem
+    from webhook_receiver.__main__ import Inbox
 
 
 class CollectionScheduleTests(unittest.TestCase):
@@ -135,6 +137,32 @@ class CollectionScheduleTests(unittest.TestCase):
         another_file = CollectionRun(self.data_dir, "search", self.now, frequencies, scope="second.txt")
         self.addCleanup(another_file.close)
         self.assertEqual(another_file.due, {"daily", "free"})
+
+    def test_manual_collection_records_website_and_search_even_when_push_fails(self):
+        queries = Path(self.data_dir) / "search.txt"
+        queries.write_text("[Policy]\nconsent\n", encoding="utf-8")
+        topic = parse_search_queries_content(queries.read_text())[0][0]
+        analyzer = self.make_analyzer({
+            "RSS": {"ENABLED": True, "FEEDS": [
+                {"id": "site", "name": "Website", "kind": "website", "url": "https://example.org/news"},
+            ]},
+            "WEB_SEARCH": {"ENABLED": True, "QUERIES_FILE": str(queries)},
+        })
+        date = self.now.date().isoformat()
+        url = "https://example.org/news/article"
+        rss = RSSData(date, "22:00", {"site": [RSSItem("Title", "site", url=url)]}, {"site": "Website"})
+        results = SearchData(date, "22:00", {topic.id: [SearchItem("Title", topic.id, url=url)]})
+        with (
+            patch("trendradar.crawler.rss.RSSFetcher", return_value=Mock(fetch_all=Mock(return_value=rss))),
+            patch("trendradar.crawler.search.WebSearchFetcher", return_value=Mock(fetch_all=Mock(return_value=results))),
+            patch("trendradar.__main__.send_article_webhooks", return_value=False),
+        ):
+            self.assertEqual(analyzer.run_manual(), 1)
+
+        library = Inbox(article_db_path(self.data_dir)).search_articles("", 1)
+        self.assertEqual(library["total"], 1)
+        self.assertEqual({source["method"] for source in library["items"][0]["sources"]}, {"website", "search"})
+        self.assertFalse(library["items"][0]["delivered"])
 
     def test_manual_and_scheduled_collection_share_a_run_slot(self):
         with collector_slot(self.data_dir) as scheduled:

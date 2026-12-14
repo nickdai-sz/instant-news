@@ -16,7 +16,11 @@ services:
   inbox:
     <<: *runtime
     entrypoint: [python, -B, -m, webhook_receiver]
-    command: [--bind, 0.0.0.0, --public-host, radar.mantisn.site]
+    command: [--bind, 0.0.0.0, --public-host, radar.mantisn.site, --password-file, /run/trendradar.htpasswd]
+    volumes:
+      - config:/app/config
+      - output:/app/output
+      - ${RADAR_PASSWORD_FILE:-/etc/nginx/trendradar.htpasswd}:/run/trendradar.htpasswd:ro
     ports:
       - '127.0.0.1:18765:8765'
     shm_size: 256mb

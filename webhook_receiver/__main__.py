@@ -12,23 +12,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from trendradar.storage.articles import article_db_path, init_article_tables, record_article
+from trendradar.utils.article import format_article_text
+
+from .auth import Login, session_cookie, session_token
 from .dedup import filter_delivery
 from .manual import ManualCollection
 from .provenance import ACQUISITION_METHODS, article_badges, channel_methods
 
 
 DEFAULT_PORT = 8765
-DEFAULT_DATABASE = Path("output/webhook/deliveries.db")
 DEFAULT_CHANNELS = Path("config/channels.json")
 PAGE_SIZE = 20
 MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_LOGIN_BYTES = 4096
 CHANNELS_API = "/api/v1/channels"
 COLLECTION_API = "/api/v1/collection"
+ARTICLES_API = "/api/v1/articles"
 MANUAL_COLLECTION_API = COLLECTION_API + "/run"
 STOP_COLLECTION_API = MANUAL_COLLECTION_API + "/stop"
 SEARCH_TOPICS_API = COLLECTION_API + "/search-topics/"
 SITE_CHANNEL_KINDS = {"rss", "website"}
 STATIC_DIR = Path(__file__).with_name("static")
+SESSION_ACTION = (
+    '<form method="post" action="/logout">'
+    '<button class="ui-btn" data-variant="ghost" data-size="sm">退出登录</button></form>'
+).encode()
 STATIC_ROUTES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/channels": ("channels.html", "text/html; charset=utf-8"),
@@ -36,6 +45,7 @@ STATIC_ROUTES = {
     "/channel-controls.min.js": ("channel-controls.min.js", "text/javascript; charset=utf-8"),
     "/channel-controls.css": ("channel-controls.css", "text/css; charset=utf-8"),
     "/inbox.css": ("inbox.css", "text/css; charset=utf-8"),
+    "/login.css": ("login.css", "text/css; charset=utf-8"),
     "/inbox.js": ("inbox.js", "text/javascript; charset=utf-8"),
     "/pagination.js": ("pagination.js", "text/javascript; charset=utf-8"),
 }
@@ -48,7 +58,9 @@ class Inbox:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
+            init_article_tables(db)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS deliveries (
                     id INTEGER PRIMARY KEY,
@@ -79,6 +91,16 @@ class Inbox:
                     db.execute("UPDATE deliveries SET article_badges = ? WHERE id = ?", (badges, delivery_id))
             if "article" not in columns:
                 db.execute("ALTER TABLE deliveries ADD COLUMN article TEXT")
+            if "article_source_id" not in columns:
+                db.execute("ALTER TABLE deliveries ADD COLUMN article_source_id INTEGER REFERENCES article_sources(id)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_deliveries_source ON deliveries(article_source_id)")
+            for delivery_id, received_at, payload in db.execute("""
+                SELECT id, received_at, article
+                FROM deliveries
+                WHERE article IS NOT NULL AND article_source_id IS NULL AND coalesce(visible_content, content) <> ''
+            """):
+                source_id = record_article(db, json.loads(payload), received_at)
+                db.execute("UPDATE deliveries SET article_source_id = ? WHERE id = ?", (source_id, delivery_id))
 
     def save(
         self, title: str, content: str, url: str = "", method: str = "", article: dict | None = None,
@@ -86,7 +108,9 @@ class Inbox:
         received_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         methods = channel_methods(self.channels)
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
+            source_id = record_article(db, article, received_at) if article is not None else None
             # Different website publications can share the publisher's generic title.
             content, accepted, duplicates = filter_delivery(
                 db, title, content, url, url_identity=article is not None and method == "website",
@@ -95,8 +119,8 @@ class Inbox:
                 return None, accepted, duplicates
             badges = [{"line": None, "method": method}] if url and method else article_badges(content, methods, method)
             cursor = db.execute(
-                "INSERT INTO deliveries (received_at, title, content, article_badges, article) VALUES (?, ?, ?, ?, ?)",
-                (received_at, title, content, json.dumps(badges), json.dumps(article, ensure_ascii=False) if article else None),
+                "INSERT INTO deliveries (received_at, title, content, article_badges, article_source_id) VALUES (?, ?, ?, ?, ?)",
+                (received_at, title, "" if source_id is not None else content, json.dumps(badges), source_id),
             )
             return cursor.lastrowid, accepted, duplicates
 
@@ -104,39 +128,110 @@ class Inbox:
         with closing(sqlite3.connect(self.path)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
-            visible = "coalesce(visible_content, content)"
-            where = f"WHERE {visible} <> ''"
+            visible = "coalesce(d.visible_content, d.content)"
+            joined = """
+                FROM deliveries d
+                LEFT JOIN article_sources s ON d.article_source_id = s.id
+                LEFT JOIN articles a ON a.id = s.article_id
+            """
+            where = f"({visible} <> '' OR (d.article IS NULL AND a.id IS NOT NULL))"
             params = ()
             if keyword:
-                where += f" AND (instr(lower(title), lower(?)) OR instr(lower({visible}), lower(?)))"
-                params = (keyword, keyword)
-
-            total = db.execute(f"SELECT COUNT(*) FROM deliveries {where}", params).fetchone()[0]
-            pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
-            page = min(page, pages)
+                where += f""" AND (
+                    instr(lower(d.title), lower(?)) OR instr(lower({visible}), lower(?)) OR
+                    instr(lower(a.url || ' ' || s.source || ' ' || a.published_at || ' ' ||
+                        a.author || ' ' || a.summary || ' ' || a.content), lower(?))
+                )"""
+                params = (keyword, keyword, keyword)
+            total = db.execute(f"SELECT count(*) {joined} WHERE {where}", params).fetchone()[0]
+            page, pages = _page_bounds(total, page)
             rows = db.execute(
-                f"""SELECT id, received_at, title, {visible} AS content, article_badges, article FROM deliveries {where}
-                    ORDER BY id DESC LIMIT ? OFFSET ?""",
+                f"""SELECT d.id, d.received_at, d.title, {visible} AS text, d.article_badges, d.article,
+                           a.url, a.author, a.summary, a.published_at, a.content, a.content_truncated,
+                           s.method, s.source
+                    {joined} WHERE {where}
+                    ORDER BY d.id DESC LIMIT ? OFFSET ?""",
                 (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
 
-        items = [
-            {**dict(row), "article_badges": json.loads(row["article_badges"]),
-             "article": json.loads(row["article"]) if row["article"] else None} for row in rows
-        ]
+        items = []
+        for row in rows:
+            article = json.loads(row["article"]) if row["article"] else None
+            if row["url"] and article is None:
+                article = _article_payload(row, row["method"], row["source"])
+            items.append({
+                "id": row["id"], "received_at": row["received_at"], "title": row["title"],
+                "content": row["text"] or format_article_text(article),
+                "article_badges": json.loads(row["article_badges"]), "article": article,
+            })
         return {"items": items, "total": total, "page": page, "pages": pages}
+
+    def search_articles(self, keyword: str, page: int) -> dict:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            where = ""
+            params = ()
+            if keyword:
+                where = """WHERE instr(lower(a.title || ' ' || a.summary || ' ' || a.content || ' ' ||
+                    a.author || ' ' || a.url), lower(?)) OR EXISTS (
+                    SELECT 1 FROM article_sources s WHERE s.article_id = a.id AND instr(lower(s.source), lower(?))
+                )"""
+                params = (keyword, keyword)
+            total = db.execute(f"SELECT count(*) FROM articles a {where}", params).fetchone()[0]
+            page, pages = _page_bounds(total, page)
+            rows = db.execute(f"""
+                SELECT a.*,
+                    EXISTS (
+                        SELECT 1 FROM article_sources s JOIN deliveries d ON d.article_source_id = s.id
+                        WHERE s.article_id = a.id
+                    ) AS delivered,
+                    (SELECT json_group_array(json_object('method', method, 'source', source))
+                        FROM (SELECT DISTINCT method, source FROM article_sources WHERE article_id = a.id
+                              ORDER BY method, source)) AS sources
+                FROM articles a {where} ORDER BY a.last_seen DESC, a.id DESC LIMIT ? OFFSET ?
+            """, (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE)).fetchall()
+
+        items = []
+        for row in rows:
+            sources = json.loads(row["sources"])
+            primary = sources[0]
+            article = _article_payload(row, primary["method"], primary["source"])
+            items.append({
+                "id": row["id"], "received_at": row["last_seen"], "title": row["title"],
+                "content": format_article_text(article), "article": article, "sources": sources,
+                "article_badges": [{"line": None, "method": method} for method in dict.fromkeys(s["method"] for s in sources)],
+                "delivered": bool(row["delivered"]),
+            })
+        return {"items": items, "total": total, "page": page, "pages": pages}
+
+
+def _page_bounds(total: int, page: int) -> tuple[int, int]:
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    return min(page, pages), pages
+
+
+def _article_payload(row: sqlite3.Row, method: str, source: str) -> dict:
+    article = {"type": "article", "title": row["title"], "url": row["url"], "method": method, "source": source}
+    article.update({key: row[key] for key in ("author", "summary", "content", "published_at") if row[key]})
+    if row["content_truncated"]:
+        article["content_truncated"] = True
+    return article
 
 
 class InboxServer(ThreadingHTTPServer):
     def __init__(
         self, port: int, inbox: Inbox, channels: Path = DEFAULT_CHANNELS, config: Path | None = None,
-        *, bind: str = "127.0.0.1", public_host: str = "",
+        *, bind: str = "127.0.0.1", public_host: str = "", password_file: Path | None = None,
     ):
         self.inbox = inbox
         self.channels = channels.resolve()
         self.config = (config or Path(os.environ.get("CONFIG_PATH", "config/config.yaml"))).resolve()
-        self.manual_collection = ManualCollection(self.config, self.inbox.path.parent)
+        self.manual_collection = ManualCollection(self.config, self.inbox.path.parent, article_db=self.inbox.path)
         self.public_host = public_host.lower()
+        if self.public_host and password_file is None:
+            raise ValueError("对外发布须指定登录密码文件")
+        self.login = Login(password_file) if password_file else None
         super().__init__((bind, port), InboxHandler)
 
 
@@ -144,12 +239,19 @@ class InboxHandler(BaseHTTPRequestHandler):
     server: InboxServer
     timeout = 15
 
-    def _send(self, status: HTTPStatus, content_type: str, body: bytes, *, style_nonce: str = "") -> None:
+    def _send(
+        self, status: HTTPStatus, content_type: str, body: bytes, *, style_nonce: str = "",
+        location: str = "", cookie: str = "",
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if location:
+            self.send_header("Location", location)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         policy = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         if style_nonce:
             policy += f"; style-src 'self' 'nonce-{style_nonce}'"
@@ -172,14 +274,78 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.FORBIDDEN, {"error": "请使用本机地址访问"})
         return False
 
+    def _public_request(self) -> bool:
+        return bool(self.server.public_host and self.headers.get("Host", "").lower() == self.server.public_host)
+
+    def _session_token(self) -> str:
+        return session_token(self.headers.get("Cookie", ""))
+
+    def _redirect(self, location: str, *, cookie: str = "") -> None:
+        self._send(HTTPStatus.SEE_OTHER, "text/plain; charset=utf-8", b"", location=location, cookie=cookie)
+
+    def _allowed_request(self, path: str) -> bool:
+        if not self._allowed_host():
+            return False
+        if not self._public_request():
+            return True
+        if path == "/webhook":
+            self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
+            return False
+        if self.command == "GET" and path in ("/login", "/login.css", "/inbox.css"):
+            return True
+        if self.command == "POST" and path in ("/login", "/logout"):
+            return True
+        if self.server.login.active(self._session_token()):
+            return True
+        if self.command == "GET" and path in ("/", "/channels"):
+            self._redirect("/login?next=/channels" if path == "/channels" else "/login")
+        else:
+            self._json(HTTPStatus.UNAUTHORIZED, {"error": "请先登录"})
+        return False
+
+    def _login_page(self, target: str, *, invalid: bool = False) -> None:
+        target = "/channels" if target == "/channels" else "/"
+        body = (STATIC_DIR / "login.html").read_bytes().replace(b"__LOGIN_TARGET__", target.encode("ascii"))
+        if invalid:
+            body = body.replace(b'role="alert" hidden', b'role="alert"')
+        self._send(HTTPStatus.UNAUTHORIZED if invalid else HTTPStatus.OK, "text/html; charset=utf-8", body)
+
+    def _submit_login(self) -> None:
+        if not self._allow_local_edit():
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            if self.headers.get_content_type() != "application/x-www-form-urlencoded" or not 0 < length <= MAX_LOGIN_BYTES:
+                raise ValueError
+            fields = parse_qs(self.rfile.read(length).decode("utf-8"), max_num_fields=3, errors="strict")
+        except (UnicodeError, ValueError):
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "登录表单无效"})
+            return
+        target = "/channels" if fields.get("next", [""])[0] == "/channels" else "/"
+        token = self.server.login.open(fields.get("username", [""])[0], fields.get("password", [""])[0], self._session_token())
+        if token:
+            self._redirect(target, cookie=session_cookie(token))
+        else:
+            self._login_page(target, invalid=True)
+
     def _storage_error(self, error: sqlite3.Error) -> None:
         self.log_error("SQLite: %s", error)
         self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "暂时无法访问 SQLite"})
 
     def do_GET(self) -> None:
-        if not self._allowed_host():
-            return
         path, _, query = self.path.partition("?")
+        if not self._allowed_request(path):
+            return
+        if path == "/__login_ready" and self.server.login and not self._public_request():
+            self._send(HTTPStatus.NO_CONTENT, "text/plain; charset=utf-8", b"")
+            return
+        if path == "/login" and self._public_request():
+            target = "/channels" if query == "next=/channels" else "/"
+            if self.server.login.active(self._session_token()):
+                self._redirect(target)
+            else:
+                self._login_page(target)
+            return
         if path in STATIC_ROUTES:
             filename, content_type = STATIC_ROUTES[path]
             body = (STATIC_DIR / filename).read_bytes()
@@ -187,6 +353,8 @@ class InboxHandler(BaseHTTPRequestHandler):
             if path == "/channels":
                 style_nonce = secrets.token_urlsafe(24)
                 body = body.replace(b"__CHANNEL_STYLE_NONCE__", style_nonce.encode("ascii"))
+            if path in ("/", "/channels"):
+                body = body.replace(b"<!-- SESSION_ACTION -->", SESSION_ACTION if self._public_request() else b"")
             self._send(HTTPStatus.OK, content_type, body, style_nonce=style_nonce)
             return
         if path == CHANNELS_API:
@@ -198,7 +366,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == MANUAL_COLLECTION_API:
             self._json(HTTPStatus.OK, self.server.manual_collection.status())
             return
-        if path != "/api/deliveries":
+        if path not in ("/api/deliveries", ARTICLES_API):
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
             return
 
@@ -213,7 +381,8 @@ class InboxHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            result = self.server.inbox.search(keyword, page)
+            search = self.server.inbox.search_articles if path == ARTICLES_API else self.server.inbox.search
+            result = search(keyword, page)
         except sqlite3.Error as error:
             self._storage_error(error)
             return
@@ -232,9 +401,17 @@ class InboxHandler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.OK, result)
 
     def do_POST(self) -> None:
-        if not self._allowed_host():
-            return
         path = self.path.partition("?")[0]
+        if not self._allowed_request(path):
+            return
+        if self._public_request() and path == "/login":
+            self._submit_login()
+            return
+        if self._public_request() and path == "/logout":
+            if self._allow_local_edit():
+                self.server.login.close(self._session_token())
+                self._redirect("/login", cookie=session_cookie(""))
+            return
         if path == CHANNELS_API:
             self._change_channel("add")
             return
@@ -244,36 +421,35 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == STOP_COLLECTION_API:
             self._stop_collection()
             return
-        if path != "/webhook" or self.headers.get("Host", "").lower() == self.server.public_host:
+        if path != "/webhook":
             self._json(HTTPStatus.NOT_FOUND, {"error": "地址不存在"})
             return
         self._receive_delivery()
 
     def do_PATCH(self) -> None:
-        if self.path.partition("?")[0] == COLLECTION_API:
-            if self._allowed_host():
-                self._collection_settings(update=True)
+        path = self.path.partition("?")[0]
+        if not self._allowed_request(path):
             return
-        self._change_channel_by_id("edit")
+        if path == COLLECTION_API:
+            self._collection_settings(update=True)
+            return
+        self._change_channel_by_id(path, "edit")
 
     def do_DELETE(self) -> None:
         path = self.path.partition("?")[0]
+        if not self._allowed_request(path):
+            return
         if path.startswith(SEARCH_TOPICS_API):
-            if not self._allowed_host():
-                return
             topic_id = path.removeprefix(SEARCH_TOPICS_API)
             if not topic_id or "/" in topic_id:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "联网搜索主题不存在，请刷新设置"})
                 return
             self._collection_settings(delete_topic_id=topic_id)
             return
-        self._change_channel_by_id("delete")
+        self._change_channel_by_id(path, "delete")
 
-    def _change_channel_by_id(self, operation: str) -> None:
-        if not self._allowed_host():
-            return
+    def _change_channel_by_id(self, path: str, operation: str) -> None:
         prefix = CHANNELS_API + "/"
-        path = self.path.partition("?")[0]
         if not path.startswith(prefix) or not (channel_id := path.removeprefix(prefix)) or "/" in channel_id:
             self._json(HTTPStatus.NOT_FOUND, {"error": "渠道不存在"})
             return
@@ -282,9 +458,10 @@ class InboxHandler(BaseHTTPRequestHandler):
     def _allow_local_edit(self) -> bool:
         origin = self.headers.get("Origin")
         host = self.headers.get("Host", "").lower()
-        scheme = "https" if host == self.server.public_host else "http"
-        if origin and origin != f"{scheme}://{host}":
-            self._json(HTTPStatus.FORBIDDEN, {"error": "请从渠道清单页面更改配置"})
+        public = self._public_request()
+        scheme = "https" if public else "http"
+        if (origin or public) and origin != f"{scheme}://{host}":
+            self._json(HTTPStatus.FORBIDDEN, {"error": "请在 TrendRadar 页面上执行此操作"})
             return False
         return True
 
@@ -473,7 +650,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         article = None
         try:
             if payload.get("type") == "article":
-                from trendradar.utils.article import article_payload, format_article_text
+                from trendradar.utils.article import article_payload
 
                 required = ("title", "url", "source", "method")
                 optional = ("author", "summary", "content", "published_at")
@@ -518,16 +695,19 @@ def main() -> None:
     parser.add_argument("--bind", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="本机端口（默认 8765）")
     parser.add_argument("--public-host", default="", help="可信 HTTPS 反向代理的域名")
-    parser.add_argument("--db", type=Path, default=DEFAULT_DATABASE, help="SQLite 文件路径")
+    parser.add_argument("--password-file", type=Path, help="对外登录使用的 htpasswd 文件")
+    parser.add_argument("--db", type=Path, default=article_db_path(), help="SQLite 文件路径")
     parser.add_argument("--channels", type=Path, default=DEFAULT_CHANNELS, help="渠道清单文件路径")
     parser.add_argument("--config", type=Path, help="主配置文件路径（默认沿用 CONFIG_PATH）")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("端口须为 1 至 65535")
+    if args.public_host and not args.password_file:
+        parser.error("指定 --public-host 时须同时指定 --password-file")
 
     with InboxServer(
         args.port, Inbox(args.db, args.channels), args.channels, args.config,
-        bind=args.bind, public_host=args.public_host,
+        bind=args.bind, public_host=args.public_host, password_file=args.password_file,
     ) as server:
         address = f"https://{args.public_host}" if args.public_host else f"http://{args.bind}:{args.port}"
         print(f"查询页面 {address}/", flush=True)

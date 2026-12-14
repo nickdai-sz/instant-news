@@ -1,0 +1,52 @@
+.login-layout {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 1.25rem;
+}
+
+.login-card {
+  width: min(100%, 24rem);
+  padding: clamp(1.5rem, 5vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+}
+
+.login-header {
+  margin-bottom: 1.5rem;
+}
+
+.login-brand {
+  margin: 0 0 0.375rem;
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+
+.login-header h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+
+.login-form {
+  display: grid;
+  gap: 1rem;
+}
+
+.login-field {
+  display: grid;
+  gap: 0.375rem;
+  font-weight: 500;
+}
+
+.login-form .ui-btn {
+  width: 100%;
+}
+
+.login-error {
+  margin: 0;
+  color: var(--destructive-text);
+}

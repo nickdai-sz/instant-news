@@ -1,3 +1,5 @@
+import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +7,7 @@ from pathlib import Path
 from trendradar.crawler.agent_browser.extraction import extract_detail_article
 from trendradar.crawler.source import FeedConfig
 from trendradar.crawler.rss.parser import RSSParser
+from trendradar.storage.articles import record_collection
 from trendradar.storage.base import RSSData, RSSItem, SearchData, SearchItem
 from trendradar.storage.local import LocalStorageBackend
 from trendradar.utils.article import article_payload, format_article_text
@@ -80,3 +83,50 @@ class ArticlePushTests(unittest.TestCase):
                 result = inbox.save(article["title"], format_article_text(article), url, "website", article)
                 self.assertEqual(result[1:], accepted)
             self.assertEqual(inbox.search("", 1)["total"], 2)
+
+    def test_three_sources_share_one_article_and_delivery_references_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "inbox.db"
+            url = "https://example.org/news/one"
+            rss = article_payload("电网项目", url, "电力通讯", "rss")
+            website = article_payload("电网项目", url + "?utm_source=website", "能源站", "website", content="完整正文")
+            search = article_payload("电网项目", url + "#top", "搜索站点", "search", summary="检索摘要")
+            records = [("feed", rss), ("site", website), ("topic", search)]
+            record_collection(path, records, "2026-12-12T00:00:00+00:00")
+            record_collection(path, records, "2026-12-12T01:00:00+00:00")
+            inbox = Inbox(path)
+            library = inbox.search_articles("能源站", 1)
+            self.assertEqual(library["total"], 1)
+            item = library["items"][0]
+            self.assertEqual({source["method"] for source in item["sources"]}, {"rss", "website", "search"})
+            self.assertFalse(item["delivered"])
+            self.assertEqual(item["article"]["content"], "完整正文")
+
+            inbox.save(search["title"], format_article_text(search), search["url"], search["method"], search)
+            self.assertTrue(inbox.search_articles("", 1)["items"][0]["delivered"])
+            self.assertEqual(inbox.search("完整正文", 1)["items"][0]["article"]["method"], "search")
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM article_sources").fetchone()[0], 3)
+                self.assertEqual(
+                    db.execute("SELECT content, article, article_source_id IS NOT NULL FROM deliveries").fetchone(),
+                    ("", None, 1),
+                )
+
+    def test_legacy_structured_push_remains_visible_after_linking(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "inbox.db"
+            original = article_payload("历史标题", "https://example.org/news/one", "能源站", "website", content="旧正文")
+            with sqlite3.connect(path) as db:
+                db.execute("""
+                    CREATE TABLE deliveries (
+                        id INTEGER PRIMARY KEY, received_at TEXT, title TEXT, content TEXT,
+                        visible_content TEXT, article_badges TEXT, article TEXT
+                    )
+                """)
+                db.execute("INSERT INTO deliveries VALUES (1, ?, ?, ?, NULL, '[]', ?)", (
+                    "2026-12-12T00:00:00+00:00", original["title"], format_article_text(original), json.dumps(original),
+                ))
+            inbox = Inbox(path)
+            self.assertEqual(inbox.search("", 1)["items"][0]["article"], original)
+            self.assertTrue(inbox.search_articles("", 1)["items"][0]["delivered"])
+            self.assertEqual(Inbox(path).search_articles("", 1)["total"], 1)

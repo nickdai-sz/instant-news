@@ -325,6 +325,10 @@ async function requestJson(path = channelApi, method = 'GET', data) {
     options.body = JSON.stringify(data);
   }
   const response = await fetch(path, options);
+  if (response.status === 401) {
+    window.location.replace('/login?next=/channels');
+    throw new Error('登录已过期，请重新登录。');
+  }
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '渠道操作失败，请重试。');
   return result;

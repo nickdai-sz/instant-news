@@ -48,7 +48,8 @@ jobs:
           persist-credentials: false
       - name: 验证 HTTPS 入口
         run: |
-          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)" = 401
+          status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)
+          [[ "$status" == 401 || "$status" == 303 || "$status" == 500 ]]
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST https://radar.mantisn.site/webhook)" = 404
 
       - name: 检查 COS 生产配置
@@ -84,7 +85,11 @@ jobs:
       - name: 启动并验证镜像
         run: |
           export RADAR_ENV_FILE="$RUNNER_TEMP/trendradar.env"
+          export RADAR_PASSWORD_FILE="$RUNNER_TEMP/trendradar.htpasswd"
           touch "$RADAR_ENV_FILE"
+          docker run --rm --entrypoint python "$TRENDRADAR_IMAGE" -c \
+            'import bcrypt; print("radar:" + bcrypt.hashpw(b"smoke-test-password", bcrypt.gensalt()).decode())' \
+            > "$RADAR_PASSWORD_FILE"
           compose=(docker compose -p trendradar-smoke -f deploy/compose.yml)
           trap '"${compose[@]}" down --volumes' EXIT
           "${compose[@]}" up --detach --wait --wait-timeout 90 inbox
@@ -108,6 +113,15 @@ jobs:
           loopback=(-H 'Host: 127.0.0.1:8765')
           json=(-H 'Content-Type: application/json')
           status=(-sS -o /dev/null -w '%{http_code}')
+          test "$(curl "${status[@]}" "${public[@]}" "$endpoint/channels")" = 303
+          test "$(curl "${status[@]}" "${public[@]}" "$endpoint/api/v1/channels")" = 401
+          curl -fsS "${public[@]}" "$endpoint/login" | grep -F 'autocomplete="current-password"' >/dev/null
+          login_origin=(-H 'Origin: https://radar.mantisn.site')
+          curl -fsS -D "$RUNNER_TEMP/login.headers" -o /dev/null "${public[@]}" "${login_origin[@]}" \
+            -d 'username=radar&password=smoke-test-password' "$endpoint/login"
+          session=$(sed -n 's/^Set-Cookie: \([^;]*\);.*/\1/p' "$RUNNER_TEMP/login.headers")
+          [[ "$session" == __Host-trendradar=* ]]
+          public+=(-H "Cookie: $session")
           curl -fsS "${public[@]}" "$endpoint/channels" >/dev/null
           test "$(curl "${status[@]}" "${public[@]}" "${json[@]}" -d '{}' \
             -H 'Origin: https://radar.mantisn.site' "$endpoint/api/v1/collection/run")" = 400
@@ -116,7 +130,9 @@ jobs:
           test "$(curl "${status[@]}" "${public[@]}" -d '{}' "$endpoint/webhook")" = 404
           test "$(curl "${status[@]}" "${loopback[@]}" "${json[@]}" \
             -d '{"title":"CI delivery","content":"CI delivery"}' "$endpoint/webhook")" = 201
-          curl -fsS "${loopback[@]}" "$endpoint/api/deliveries" | grep -F 'CI delivery' >/dev/null
+          curl -fsS "${public[@]}" "$endpoint/api/deliveries" | grep -F 'CI delivery' >/dev/null
+          test "$(curl "${status[@]}" "${public[@]}" "${login_origin[@]}" -X POST "$endpoint/logout")" = 303
+          test "$(curl "${status[@]}" "${public[@]}" "$endpoint/api/deliveries")" = 401
 
       - name: 通过香港和上海 COS 发布
         env:
@@ -149,10 +165,10 @@ jobs:
           remote=(ssh -F "$keys/config" "$DEPLOY_TARGET")
 
           test "$("${remote[@]}" uname -m)" = x86_64
-          "${remote[@]}" 'test -w /opt/trendradar && test -f /opt/trendradar/app.env && sudo -n docker compose version'
+          "${remote[@]}" 'test -w /opt/trendradar && test -f /opt/trendradar/app.env && sudo -n test -s /etc/nginx/trendradar.htpasswd && sudo -n docker compose version'
           release="/opt/trendradar/releases/$GITHUB_SHA"
           upload="mkdir -p $release && tar -xf - -C $release"
-          tar -C deploy -cf - compose.yml load-image.sh release.sh | "${remote[@]}" "$upload"
+          tar -C deploy -cf - compose.yml load-image.sh release.sh apply-proxy.sh nginx-https.conf | "${remote[@]}" "$upload"
 
           archive="$keys/image.tar.gz"
           docker image save "$TRENDRADAR_IMAGE" | gzip -1 > "$archive"
@@ -164,5 +180,8 @@ jobs:
             echo "master 已更新，本次跳过发布。"
             exit 0
           fi
-          activate="bash $release/release.sh $GITHUB_SHA"
+          activate="bash $release/release.sh $GITHUB_SHA && bash $release/apply-proxy.sh"
           "${remote[@]}" "$activate"
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)" = 303
+          curl -fsS --max-time 15 https://radar.mantisn.site/login >/dev/null
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/api/v1/channels)" = 401

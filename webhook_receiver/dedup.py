@@ -5,7 +5,8 @@ import re
 import sqlite3
 import unicodedata
 from html import unescape
-from urllib.parse import parse_qsl, urlencode, urlsplit
+
+from trendradar.utils.article import article_url_key
 
 
 ARTICLE_LINE = re.compile(
@@ -16,7 +17,6 @@ REPORT_HEADER = re.compile(r"^\*\*(?:总新闻|类型)：\*\*", re.MULTILINE)
 REPORT_SECTION = re.compile(r"^(?:📊|📰|🆕|🔍|📋)\s+\*\*(.+?)\*\*\s+\(共 ")
 REPORT_AI_PREFIX = "**✨ AI "
 WEBSITE_SECTION = "网页采集"
-TRACKING_PARAMS = {"fbclid", "gclid", "msclkid"}
 
 
 def _title_key(title: str) -> str:
@@ -24,25 +24,8 @@ def _title_key(title: str) -> str:
     return "".join(char for char in normalized if char.isalnum())
 
 
-def _url_key(url: str) -> str:
-    if not url:
-        return ""
-    try:
-        parts = urlsplit(unescape(url.strip()))
-        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
-            return ""
-        query = urlencode([
-            (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
-            if not key.lower().startswith("utm_") and key.lower() not in TRACKING_PARAMS
-        ])
-        fragment = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
-        return parts._replace(netloc=parts.netloc.lower(), path=parts.path or "/", query=query, fragment=fragment).geturl()
-    except ValueError:
-        return ""
-
-
 def _claim(db: sqlite3.Connection, title: str, url: str, fallback: str = "") -> bool:
-    keys = [(kind, value) for kind, value in (("title", _title_key(title)), ("url", _url_key(url))) if value]
+    keys = [(kind, value) for kind, value in (("title", _title_key(title)), ("url", article_url_key(url))) if value]
     if not keys:
         keys = [("message", hashlib.sha256(fallback.encode()).hexdigest())]
     inserted = db.executemany(

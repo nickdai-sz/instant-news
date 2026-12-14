@@ -14,6 +14,8 @@ from threading import Condition, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
+from trendradar.storage.articles import ARTICLE_DB_ENV
+
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +49,10 @@ def _pid_alive(pid: int) -> bool:
 
 
 class ManualCollection:
-    def __init__(self, config: Path, inbox_dir: Path):
+    def __init__(self, config: Path, inbox_dir: Path, *, article_db: Path | None = None):
         self.config = config
         self.inbox_dir = inbox_dir
+        self.article_db = article_db
         runtime = inbox_dir / "runtime"
         self.work_dir = runtime if (runtime / "config" / config.name).resolve() == config else Path.cwd()
         self.lock = Condition(Lock())
@@ -358,6 +361,8 @@ class ManualCollection:
                    CONFIG_PATH=str(self.config),
                    GENERIC_WEBHOOK_URL=f"http://127.0.0.1:{port}/webhook",
                    LITELLM_LOCAL_MODEL_COST_MAP="True", PYTHONUNBUFFERED="1")
+        if self.article_db is not None:
+            env[ARTICLE_DB_ENV] = str(self.article_db)
         root = str(Path(__file__).resolve().parent.parent)
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
         descriptor, location = tempfile.mkstemp(prefix="manual-collection-", suffix=".jsonl", dir=self.inbox_dir.resolve())

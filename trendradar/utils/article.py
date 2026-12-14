@@ -1,10 +1,30 @@
 """The common payload for article notifications."""
 
-from urllib.parse import urlsplit
+from html import unescape
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 
 ARTICLE_METHODS = {"website", "rss", "search", "hotlist"}
 MAX_ARTICLE_BYTES = 2 * 1024 * 1024
+TRACKING_PARAMS = {"fbclid", "gclid", "msclkid"}
+
+
+def article_url_key(url: str) -> str:
+    """Return the URL identity shared by the article library and inbox."""
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(unescape(url.strip()))
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+            return ""
+        query = urlencode([
+            (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_") and key.lower() not in TRACKING_PARAMS
+        ])
+        fragment = parts.fragment if parts.fragment.startswith(("/", "!/")) else ""
+        return parts._replace(netloc=parts.netloc.lower(), path=parts.path or "/", query=query, fragment=fragment).geturl()
+    except ValueError:
+        return ""
 
 
 def article_payload(title, url, source, method, author="", summary="", content="", published_at="") -> dict:

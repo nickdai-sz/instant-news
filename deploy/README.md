@@ -34,11 +34,12 @@
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-   [Certbot Webroot 文档](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot) · [Nginx HTTP Basic Auth 文档](https://nginx.org/en/docs/http/ngx_http_auth_basic_module.html)
-5. 推送到 `master` 或在 Actions 中选中 `master` 手动运行工作流。发布前，工作流检查 HTTPS 首页是否要求登录，以及公网 `/webhook` 是否返回 404。发布时 Compose 检查收件箱数据库和渠道 API。启动失败时恢复上一版镜像。成功后可以打开首页和 `/channels` 验证登录与渠道管理。 [Docker Compose 启动命令](https://docs.docker.com/reference/cli/docker/compose/up/)
+   收件箱以只读方式挂载这份密码哈希文件。网页登录使用 `radar` 和设置的密码，登录有效期为 24 小时，重启收件箱后需重新登录。 [Certbot Webroot 文档](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)
+5. 推送到 `master` 或在 Actions 中选中 `master` 手动运行工作流。发布前，工作流检查 HTTPS 入口和公网 webhook。应用健康检查通过后，部署脚本校验并加载站点的 Nginx 配置，再检查公开登录页和渠道接口。应用启动失败时恢复上一版镜像。 [Docker Compose 启动命令](https://docs.docker.com/reference/cli/docker/compose/up/)
 
 ## 采集与数据
 
 - 定时采集沿用北京时间，全天每 15 分钟检查到期的 RSS，每天 23:45 执行完整采集。网页上的手动采集与定时任务共用同一份配置和数据。
 - `trendradar-radar_config` 和 `trendradar-radar_output` 两个 Docker 卷保存生产配置、渠道、报告和收件箱 SQLite。首次启动从镜像载入默认配置。此后的发布继续使用生产卷中的配置，以保留在界面内编辑的内容。
+- 首页的「采集文章」使用 `output/webhook/deliveries.db` 中的文章和来源表。RSS、Agent Browser 和联网搜索按文章链接归并，推送记录关联到文章来源。升级时，已有的结构化推送会自动加入文章库。按日保存的 RSS 和搜索库继续供报告和增量检测使用。
 - 收件箱容器的宿主机端口仅映射到 `127.0.0.1:18765`，由已有 Nginx 提供带登录保护的 HTTPS 访问。采集容器在同一网络命名空间通过环回地址提交 Webhook。
