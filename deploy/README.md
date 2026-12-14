@@ -1,6 +1,6 @@
 # TrendRadar 生产部署
 
-[`TrendRadar CI/CD`](../.github/workflows/production.yml) 在面向 `master` 的 PR 和推送上运行测试。`master` 通过后，GitHub Actions 构建并验证 `linux/amd64` 镜像，再通过 SSH 发到 `ubuntu@43.142.79.157`。发布目录为 `/opt/trendradar`，公开入口为 `https://radar.mantisn.site`。
+[`TrendRadar CI/CD`](../.github/workflows/production.yml) 在面向 `master` 的 PR 和推送上运行测试。`master` 通过后，GitHub Actions 构建并验证 `linux/amd64` 镜像，上传香港 COS，再由 COS 服务端复制到上海。`43.142.79.157` 从上海 COS 下载、校验 SHA256 并导入镜像。公开入口为 `https://radar.mantisn.site`，发布目录为 `/opt/trendradar`。 [腾讯云 COS 跨地域复制文档](https://cloud.tencent.com/document/product/436/14117)
 
 ## 首次配置
 
@@ -15,7 +15,7 @@
    ```
 
    按需在 `app.env` 设置 `AI_API_KEY`、`AI_MODEL`、`AI_API_BASE` 和其他运行凭据。服务默认使用同一 Compose 项目内的收件箱地址接收采集结果。
-3. 将专用部署公钥安装到服务器 `ubuntu` 的 `authorized_keys`，将对应私钥存入 GitHub `production` 环境的 `DEPLOY_SSH_KEY`。工作流校验服务器已有的 Ed25519 主机公钥。 [GitHub 部署环境文档](https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments)
+3. 将专用部署公钥安装到服务器 `ubuntu` 的 `authorized_keys`，将对应私钥存入 GitHub `production` 环境的 `DEPLOY_SSH_KEY`。工作流校验服务器已有的 Ed25519 主机公钥。在同一环境设置 `TENCENT_SECRET_ID`、`TENCENT_SECRET_KEY`，并将已有的香港和上海私有桶全名分别设为变量 `COS_HONG_KONG_BUCKET`、`COS_SHANGHAI_BUCKET`。两边只操作 `trendradar/releases/` 前缀下本次执行的私有对象。服务器通过 SSH 标准输入收到带时效的下载链接，导入完成后删除本次中转对象。 [GitHub 部署环境文档](https://docs.github.com/en/actions/concepts/workflows-and-actions/deployment-environments) · [腾讯云 COS Python 上传文档](https://cloud.tencent.com/document/product/436/65820)
 4. 将 `nginx-http.conf` 和 `nginx-https.conf` 上传到服务器。在运行 Nginx 的 Ubuntu 主机上依次启用 HTTP 验证、申请证书、启用 HTTPS。以下命令从这两个文件所在目录运行。`htpasswd` 由 `apache2-utils` 提供，命令会提示输入登录密码。
 
    ```bash

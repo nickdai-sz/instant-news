@@ -26,8 +26,7 @@ jobs:
       - name: 测试 Python 与部署脚本
         run: |
           uv run --python 3.12 --locked --with pytest==8.4.2 python -B -m pytest -q
-          bash -n deploy/release.sh
-          shellcheck deploy/release.sh
+          shellcheck deploy/*.sh
 
   deploy:
     needs: test
@@ -51,6 +50,11 @@ jobs:
         run: |
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)" = 401
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST https://radar.mantisn.site/webhook)" = 404
+
+      - name: 安装 COS SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/trendradar-cos"
+          "$RUNNER_TEMP/trendradar-cos/bin/pip" install 'cos-python-sdk-v5==1.9.44'
 
       - uses: docker/setup-buildx-action@v4
       - name: 构建生产镜像
@@ -100,9 +104,13 @@ jobs:
             -d '{"title":"CI delivery","content":"CI delivery"}' "$endpoint/webhook")" = 201
           curl -fsS "${loopback[@]}" "$endpoint/api/deliveries" | grep -F 'CI delivery' >/dev/null
 
-      - name: 发布到服务器
+      - name: 通过香港和上海 COS 发布
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_HONG_KONG_BUCKET: ${{ vars.COS_HONG_KONG_BUCKET }}
+          COS_SHANGHAI_BUCKET: ${{ vars.COS_SHANGHAI_BUCKET }}
         run: |
           if [[ -z "$DEPLOY_SSH_KEY" ]]; then
             echo '::error::production 环境缺少 DEPLOY_SSH_KEY'
@@ -114,16 +122,28 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$keys/key"
           unset DEPLOY_SSH_KEY
           printf '%s\n' '43.142.79.157 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOrZ7Zmnqn1L90XbvabCpGcHjLMuVeacSctFFAyaf2Uw' > "$keys/known_hosts"
-          remote=(ssh -i "$keys/key" -o "UserKnownHostsFile=$keys/known_hosts"
-            -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes
-            -o StrictHostKeyChecking=yes -o ServerAliveInterval=20 "$DEPLOY_TARGET")
+          cat > "$keys/config" <<EOF
+          Host 43.142.79.157
+            IdentityFile $keys/key
+            UserKnownHostsFile $keys/known_hosts
+            BatchMode yes
+            ConnectTimeout 10
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 20
+          EOF
+          remote=(ssh -F "$keys/config" "$DEPLOY_TARGET")
 
           test "$("${remote[@]}" uname -m)" = x86_64
           "${remote[@]}" 'test -w /opt/trendradar && test -f /opt/trendradar/app.env && sudo -n docker compose version'
-          docker image save "$TRENDRADAR_IMAGE" | gzip -1 | "${remote[@]}" 'sudo -n docker image load'
           release="/opt/trendradar/releases/$GITHUB_SHA"
           upload="mkdir -p $release && tar -xf - -C $release"
-          tar -C deploy -cf - compose.yml release.sh | "${remote[@]}" "$upload"
+          tar -C deploy -cf - compose.yml load-image.sh release.sh | "${remote[@]}" "$upload"
+
+          archive="$keys/image.tar.gz"
+          docker image save "$TRENDRADAR_IMAGE" | gzip -1 > "$archive"
+          "$RUNNER_TEMP/trendradar-cos/bin/python" deploy/stage_cos.py \
+            "$archive" "$keys/config" "$DEPLOY_TARGET" "$release"
 
           latest=$(git ls-remote --exit-code origin refs/heads/master | cut -f 1)
           if [[ "$latest" != "$GITHUB_SHA" ]]; then
