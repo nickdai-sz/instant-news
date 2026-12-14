@@ -5,9 +5,11 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from qcloud_cos import CosConfig, CosS3Client
+from qcloud_cos.cos_exception import CosClientError, CosServiceError
 
 
 def required(name: str, pattern: str = r"\S+") -> str:
@@ -15,6 +17,35 @@ def required(name: str, pattern: str = r"\S+") -> str:
     if not re.fullmatch(pattern, value):
         raise SystemExit(f"缺少或无效的部署配置 {name}")
     return value
+
+
+def upload_image(client: CosS3Client, bucket: str, key: str, archive: Path, size: int) -> None:
+    """Upload this run's unique object without listing the shared bucket."""
+    part_size = 16 * 1024**2
+    upload_id = client.create_multipart_upload(Bucket=bucket, Key=key, ACL="private")["UploadId"]
+
+    def upload(part: tuple[int, int]) -> dict:
+        number, offset = part
+        with archive.open("rb") as stream:
+            stream.seek(offset)
+            body = stream.read(part_size)
+        result = client.upload_part(
+            Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=body, EnableMD5=True,
+        )
+        return {"PartNumber": number, "ETag": result["ETag"]}
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            parts = list(pool.map(upload, enumerate(range(0, size, part_size), start=1)))
+        client.complete_multipart_upload(
+            Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Part": parts},
+        )
+    except Exception:
+        try:
+            client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+        except (CosClientError, CosServiceError):
+            print("无法清理本次未完成的香港 COS 分片上传", file=sys.stderr)
+        raise
 
 
 def main() -> None:
@@ -43,10 +74,7 @@ def main() -> None:
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"上传 {size / 1024**2:.0f} MiB 到香港 COS", flush=True)
-    source.upload_file(
-        Bucket=source_bucket, Key=key, LocalFilePath=str(archive), PartSize=16,
-        MAXThread=8, EnableMD5=True, ACL="private",
-    )
+    upload_image(source, source_bucket, key, archive, size)
     print("请求 COS 服务端复制到上海", flush=True)
     target.copy_object(
         Bucket=target_bucket, Key=key, ACL="private",

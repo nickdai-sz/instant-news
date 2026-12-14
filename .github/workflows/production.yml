@@ -51,6 +51,20 @@ jobs:
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://radar.mantisn.site/)" = 401
           test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST https://radar.mantisn.site/webhook)" = 404
 
+      - name: 检查 COS 生产配置
+        env:
+          TENCENT_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENT_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          COS_HONG_KONG_BUCKET: ${{ vars.COS_HONG_KONG_BUCKET }}
+          COS_SHANGHAI_BUCKET: ${{ vars.COS_SHANGHAI_BUCKET }}
+        run: |
+          for setting in TENCENT_SECRET_ID TENCENT_SECRET_KEY COS_HONG_KONG_BUCKET COS_SHANGHAI_BUCKET; do
+            if [[ -z "${!setting}" ]]; then
+              echo "::error::production 环境缺少 $setting"
+              exit 1
+            fi
+          done
+
       - name: 安装 COS SDK
         run: |
           python3 -m venv "$RUNNER_TEMP/trendradar-cos"
