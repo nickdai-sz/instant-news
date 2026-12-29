@@ -2,10 +2,44 @@
 
 import asyncio
 from contextlib import redirect_stdout
+from ipaddress import ip_address
 import json
 import os
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+
+_MULTIPART_SUFFIXES = frozenset({
+    "gov.cn", "com.cn", "org.cn", "net.cn", "edu.cn", "ac.cn",
+    "com.hk", "gov.hk", "org.hk", "edu.hk",
+    "co.uk", "gov.uk", "org.uk",
+    "co.jp", "go.jp",
+    "com.sg", "gov.sg",
+    "com.au", "gov.au",
+    "com.tw", "gov.tw",
+})
+_NON_ESSENTIAL_THIRD_PARTY_TYPES = frozenset({"image", "media", "font", "beacon", "ping"})
+_THIRD_PARTY_MIN_TIMEOUT_MS = 1000
+_THIRD_PARTY_MAX_TIMEOUT_MS = 3000
+
+
+def _registrable_domain(host: str | None) -> str:
+    """Return the normalized registrable domain for same-site subresource checks."""
+    normalized = (host or "").rstrip(".").lower()
+    if not normalized:
+        return ""
+    try:
+        ip_address(normalized)
+        return normalized
+    except ValueError:
+        pass
+    parts = [part for part in normalized.split(".") if part]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    if ".".join(parts[-2:]) in _MULTIPART_SUFFIXES and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 _PAGINATION_CONTROLS_JS = r"""() => {
@@ -70,12 +104,57 @@ class BrowserWorker:
         self.timeout_ms = int(float(timeout) * 1000)
         self.crawler = None
         self.page = None
+        self._site_domain = ""
+        self._routed_pages: set[int] = set()
+        self._slow_third_party_hosts: set[str] = set()
+        self._third_party_timeout_ms = min(
+            _THIRD_PARTY_MAX_TIMEOUT_MS,
+            max(_THIRD_PARTY_MIN_TIMEOUT_MS, self.timeout_ms // 4),
+        )
 
-    async def _remember_page(self, page, **_):
+    async def _handle_subresource_route(self, route):
+        """Guard page loads against slow or hanging third-party subresources."""
+        request = route.request
+        try:
+            if request.is_navigation_request():
+                await route.continue_()
+                return
+            parts = urlsplit(request.url)
+            if parts.scheme not in {"http", "https"}:
+                await route.continue_()
+                return
+            host = (parts.hostname or "").rstrip(".").lower()
+            if not host or not self._site_domain or _registrable_domain(host) == self._site_domain:
+                await route.continue_()
+                return
+            if request.resource_type in _NON_ESSENTIAL_THIRD_PARTY_TYPES:
+                await route.abort("blockedbyclient")
+                return
+            if host in self._slow_third_party_hosts:
+                await route.abort("timedout")
+                return
+            try:
+                response = await route.fetch(timeout=self._third_party_timeout_ms)
+            except Exception:
+                self._slow_third_party_hosts.add(host)
+                await route.abort("timedout")
+                return
+            await route.fulfill(response=response)
+        except Exception:
+            pass
+
+    async def _remember_page(self, page, url="", **_):
         self.page = page
+        if url:
+            domain = _registrable_domain(urlsplit(url).hostname)
+            if domain:
+                self._site_domain = domain
+        if page is not None and id(page) not in self._routed_pages and hasattr(page, "route"):
+            await page.route("**/*", self._handle_subresource_route)
+            self._routed_pages.add(id(page))
         return page
 
-    def _run_config(self, *, js_only=False, include_controls=False):
+    def _run_config(self, *, js_only=False, include_controls=False, wait_until=None):
         from crawl4ai import CacheMode, CrawlerRunConfig
         from crawl4ai.content_filter_strategy import PruningContentFilterLXML
         from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
@@ -85,7 +164,7 @@ class BrowserWorker:
             cache_mode=CacheMode.DISABLED,
             verbose=False,
             js_only=js_only,
-            wait_until="networkidle" if include_controls else "domcontentloaded",
+            wait_until=wait_until or ("networkidle" if include_controls else "domcontentloaded"),
             delay_before_return_html=0.5 if include_controls else 0.3,
             page_timeout=self.timeout_ms,
             markdown_generator=DefaultMarkdownGenerator(content_filter=PruningContentFilterLXML()),
@@ -119,6 +198,7 @@ class BrowserWorker:
     async def _open(self, url, include_controls=False):
         from crawl4ai import AsyncWebCrawler, BrowserConfig
 
+        self._site_domain = _registrable_domain(urlsplit(url).hostname)
         if self.crawler is None:
             self.crawler = AsyncWebCrawler(config=BrowserConfig(
                 browser_type="chromium", headless=True, verbose=False, ignore_https_errors=False,
@@ -126,6 +206,21 @@ class BrowserWorker:
             self.crawler.crawler_strategy.set_hook("before_goto", self._remember_page)
             await self.crawler.start()
         result = await self.crawler.arun(url=url, config=self._run_config(js_only=False, include_controls=include_controls))
+        if (
+            include_controls
+            and not result.success
+            and "timeout" in (result.error_message or "").lower()
+            and self.page is not None
+            and urlsplit(getattr(self.page, "url", "")).scheme in {"http", "https"}
+        ):
+            try:
+                await self.page.wait_for_load_state("domcontentloaded", timeout=2000)
+            except Exception:
+                pass
+            result = await self.crawler.arun(
+                url=self.page.url,
+                config=self._run_config(js_only=True, include_controls=True, wait_until="domcontentloaded"),
+            )
         if self.page is None or (not result.success and not result.status_code):
             raise RuntimeError(result.error_message or "Crawl4AI 未能打开页面")
         return await self._serialize_result(result, include_controls=include_controls)
@@ -224,6 +319,13 @@ class BrowserWorker:
             finally:
                 self.crawler = None
                 self.page = None
+                self._routed_pages.clear()
+                self._slow_third_party_hosts.clear()
+                self._site_domain = ""
+        else:
+            self._routed_pages.clear()
+            self._slow_third_party_hosts.clear()
+            self._site_domain = ""
 
 
 async def serve(timeout, output):

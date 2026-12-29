@@ -11,7 +11,7 @@ CHALLENGE_TITLE_LABELS = (
 TRANSIENT_ERROR_MARKERS = (
     "err_network_changed", "err_connection_reset", "err_connection_closed",
     "err_timed_out", "err_name_not_resolved", "err_internet_disconnected",
-    "浏览器命令超时",
+    "浏览器命令超时", "page.goto: timeout", "timed out",
 )
 
 
