@@ -1,2 +1,2 @@
 */15 * * * * python -m trendradar --collect-rss-scheduled
-45 23 * * * python -m trendradar
+30 8,20 * * * python -m trendradar
